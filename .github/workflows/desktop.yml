@@ -29,10 +29,11 @@ jobs:
       matrix:
         include:
           - target: mac-arm64
-            os: macos-15-intel
+            os: macos-15
             command: desktop:build:mac:arm64
             certificate: MAC_CSC_LINK
             password: MAC_CSC_KEY_PASSWORD
+            executable: dist/mac-arm64/PetBloom.app/Contents/MacOS/PetBloom
           - target: mac-x64
             os: macos-15-intel
             command: desktop:build:mac:x64
@@ -85,10 +86,9 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.target != 'win-x64' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ matrix.target != 'win-x64' && secrets.APPLE_TEAM_ID || '' }}
       - name: 验证桌面窗口、备份与持久化
-        if: matrix.executable != ''
         run: pnpm desktop:test "${{ matrix.executable }}"
       - name: 保存桌面验证失败截图
-        if: failure() && matrix.executable != ''
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: desktop-failure-${{ matrix.target }}

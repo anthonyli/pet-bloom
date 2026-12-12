@@ -8,6 +8,7 @@ import { replayGrowth, replayEvents, type GrowthEvent, type GrowthEvaluation } f
 import { defaultGardenSettings } from '../garden-settings'
 import { petBackgrounds, versionFiveBackgroundIds, holidayBackgroundIds, versionSevenBackgroundIds } from '../pet-backgrounds'
 import schemaVersion from './schema-version.json'
+import studentImports from '../../migrations/turso/013-student-imports.json'
 
 function migrateVersionTwo(db: Database.Database) {
   const version = db.pragma('user_version', { simple: true }) as number
@@ -298,17 +299,19 @@ const classGroupStatements = [
 
 function migrateDatabase(db: Database.Database) {
   const version = db.pragma('user_version', { simple: true }) as number
-  if (version > 12) throw new Error('数据库版本高于当前应用版本')
-  if (version === 12) return
+  if (version > schemaVersion.current) throw new Error('数据库版本高于当前应用版本')
+  if (version === schemaVersion.current) return
   db.transaction(() => {
     const current = db.pragma('user_version', { simple: true }) as number
-    if (current === 12) return
+    if (current === schemaVersion.current) return
     if (current < 11) migrateVersionEleven(db)
     const graduated = (db.prepare('PRAGMA table_info(classes)').all() as { name: string }[]).some(column => column.name === 'graduated_at')
     if (!graduated) db.exec('ALTER TABLE classes ADD COLUMN graduated_at INTEGER')
     const groups = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'class_groups'").get()
     if (!groups) for (const sql of classGroupStatements) db.exec(sql)
-    db.pragma('user_version = 12')
+    const imports = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'student_imports'").get()
+    if (!imports) for (const sql of studentImports.statements) db.exec(sql)
+    db.pragma('user_version = 13')
   }).immediate()
 }
 

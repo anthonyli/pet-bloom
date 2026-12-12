@@ -122,8 +122,15 @@ async function prepare({ archive, sha512, version, bundle, dataDirectory, arch, 
   await fs.chmod(workspace, 0o700)
   try {
     const copy = path.join(workspace, 'update.zip')
-    await fs.copyFile(archive, copy, constants.COPYFILE_EXCL)
-    if (await digest(copy) !== sha512) throw new Error('更新包校验失败 / Update checksum mismatch')
+    try {
+      await fs.copyFile(archive, copy, constants.COPYFILE_EXCL)
+    } catch (error) {
+      if (error.code !== 'ENOENT' || error.path !== archive) throw error
+      throw Object.assign(new Error('更新包已丢失 / Update archive missing', { cause: error }), { code: 'ERR_UPDATE_CACHE_INVALID' })
+    }
+    if (await digest(copy) !== sha512) {
+      throw Object.assign(new Error('更新包校验失败 / Update checksum mismatch'), { code: 'ERR_UPDATE_CACHE_INVALID' })
+    }
     const candidate = await extract(copy, workspace)
     await verifyBundle(candidate, version, arch)
     // Node 下载不会自动附加 quarantine；交由 LaunchServices 正常执行系统安全确认。

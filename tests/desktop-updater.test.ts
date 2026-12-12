@@ -347,6 +347,25 @@ describe('桌面更新控制器', () => {
     expect(context.autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1)
   })
 
+  it('稍后安装时缓存失效，重新检查并确认下载，保留服务和窗口', async () => {
+    const context = setup({ responses: [0, 1, 0, 0, 0, 1] })
+    available(context)
+    const discardDownload = vi.fn()
+    Object.assign(context.autoUpdater, { discardDownload })
+    context.autoUpdater.prepareInstall = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ERR_UPDATE_CACHE_INVALID' }))
+    await context.controller.check()
+    await context.controller.check()
+    expect(discardDownload).toHaveBeenCalledOnce()
+    expect(context.onStatus).toHaveBeenLastCalledWith('idle', undefined)
+    expect(context.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1)
+    await context.controller.check()
+    expect(context.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(2)
+    expect(context.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(2)
+    expect(context.beforeInstall).not.toHaveBeenCalled()
+    expect(context.autoUpdater.quitAndInstall).not.toHaveBeenCalled()
+    expect(context.app.quit).not.toHaveBeenCalled()
+  })
+
   it('更新包准备失败保留当前窗口和服务，可再次检查重试', async () => {
     const context = setup({ responses: [0, 0] })
     available(context)

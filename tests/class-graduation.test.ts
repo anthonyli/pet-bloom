@@ -147,7 +147,7 @@ describe('班级毕业', () => {
       const history = db.prepare('SELECT * FROM evaluations').all()
       db.close()
       db = createDatabase(filename)
-      expect(db.pragma('user_version', { simple: true })).toBe(12)
+      expect(db.pragma('user_version', { simple: true })).toBe(13)
       expect(db.prepare('SELECT * FROM classes').get()).toEqual({ ...classroom as object, graduated_at: null })
       expect(db.prepare('SELECT * FROM students').get()).toEqual(student)
       expect(db.prepare('SELECT * FROM evaluations').all()).toEqual(history)

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { parseStudentList } from '../lib/student-import'
 describe('中英文学生导入', () => {
+  it('保留姓名中的字面双引号，同时支持整列引用和转义', () => {
+    for (const separator of [',', '\t', '；']) {
+      for (const name of ['River "RJ" Example', '"River ""RJ"" Example"']) {
+        expect(parseStudentList(`${name}${separator}007`)).toEqual([
+          { name: 'River "RJ" Example', studentNo: '007', ambiguous: false, invalid: false }
+        ])
+      }
+    }
+    expect(parseStudentList('"River"Example,007')[0].invalid).toBe(true)
+  })
   it('保留首尾 Tab 的空列并拒绝无姓名或多余列', () => {
     for (const input of ['\t001', ' \t001', '\tAlice\t001', 'Alice\t001\t']) {
       expect(parseStudentList(input)[0].invalid, input).toBe(true)

@@ -29,6 +29,12 @@ class MacUpdater extends AppUpdater {
     })
   }
 
+  async discardDownload() {
+    this.downloaded = undefined
+    this.plan = undefined
+    await this.downloadedUpdateHelper?.clear()
+  }
+
   async quitAndInstall() {
     if (!this.plan) throw new Error('更新尚未准备完成 / Update is not prepared')
     await installer.launch(this.plan, process.execPath)

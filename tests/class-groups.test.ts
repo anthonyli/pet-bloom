@@ -40,6 +40,48 @@ describe('班级小组', () => {
   })
   afterEach(() => garden.db.close())
 
+  it('同一批名单重试只写一次，核对凭据受班级和教师限制', async () => {
+    const group = await garden.createGroup(owner, classId, {})
+    const students = [{ name: '同名', studentNo: '007' }, { name: '同名', studentNo: '042' }]
+    const batch = { classId, students, groupId: group.id, importId: 'a'.repeat(32) }
+    const first = await garden.addStudents(owner, batch)
+    expect(await garden.addStudents(owner, batch)).toEqual(first)
+    const receipt = await garden.studentImportReceipt(owner, classId, batch.importId)
+    expect(JSON.parse(receipt!.student_ids)).toEqual(first)
+    expect(await garden.studentImportReceipt(admin, classId, batch.importId)).toBeUndefined()
+    await expectError(() => garden.studentImportReceipt(outsider, classId, batch.importId), 'notFound', 404)
+    await expectError(() => garden.addStudents(owner, { ...batch, groupId: null }), 'invalidInput', 409)
+    await expectError(() => garden.addStudents(owner, { ...batch, students: students.slice(1) }), 'invalidInput', 409)
+    expect((await state()).students).toHaveLength(4)
+    expect(await memberships()).toHaveLength(2)
+    const next = await garden.addStudents(owner, { ...batch, importId: 'b'.repeat(32) })
+    expect(next).not.toEqual(first)
+    expect((await state()).students).toHaveLength(6)
+  })
+
+  it('单班备份仅导出所选班级和个人模板，恢复学生、小组和评价，拒绝仅共管和无权限的请求', async () => {
+    const other = await garden.createClass(owner, { name: '另一个班' })
+    const ids = await garden.addStudents(owner, { classId: other.id, students: [{ name: '其他班学生' }] })
+    await garden.evaluate(owner, { studentIds: ids, custom: { points: 2, reason: '其他班记录' } })
+    const group = await garden.createGroup(owner, classId, { name: '红组' })
+    await garden.setGroupMember(owner, group.id, studentId, true)
+    await garden.evaluate(owner, { studentIds: [studentId], custom: { points: 8, reason: '备份前' } })
+    for (const actor of [admin, outsider]) await expectError(() => exportBackup(garden, actor, classId), 'notFound', 404)
+    const backup = await exportBackup(garden, owner, classId)
+    expect(backup.classes.map(row => row.id)).toEqual([classId])
+    expect(backup.students).toHaveLength(2)
+    expect(backup.evaluations.map(row => row.student_id)).toEqual([studentId])
+    for (const rows of [backup.rules, backup.items, backup.settings]) {
+      expect(new Set(rows.map(row => row.class_id))).toEqual(new Set([null, classId]))
+    }
+    const restored = await restoreBackup(garden, outsider, backup)
+    const copy = await state(outsider, restored.classIds[0])
+    expect(copy.groups[0].name).toBe('红组')
+    expect(copy.students.find(row => row.student_no === '01')).toMatchObject({ group_id: copy.groups[0].id, points: 8 })
+    expect(copy.records.map(row => row.reason)).toEqual([{ zh: '备份前', en: '备份前' }])
+    expect((await exportBackup(garden, owner)).classes).toHaveLength(2)
+  })
+
   it('默认名称可直接创建，跳过已占用序号，改名后刷新仍保留', async () => {
     expect(defaultGroupName('zh', 1)).toBe('第 1 组')
     expect(defaultGroupName('en', 12)).toBe('Group 12')
@@ -292,7 +334,7 @@ it('v10 本地库升级保留原有班级和学生，并补上空白小组表', 
     initialOpen = false
     const upgraded = createDatabase(filename)
     try {
-      expect(upgraded.pragma('user_version', { simple: true })).toBe(12)
+      expect(upgraded.pragma('user_version', { simple: true })).toBe(13)
       expect(upgraded.prepare('SELECT * FROM students').get()).toEqual(beforeStudent)
       expect(upgraded.prepare('SELECT * FROM classes').get()).toEqual(beforeClass)
       expect(upgraded.prepare('SELECT * FROM evaluations').all()).toEqual(beforeHistory)
@@ -301,7 +343,7 @@ it('v10 本地库升级保留原有班级和学生，并补上空白小组表', 
       upgraded.close()
       const reopened = createDatabase(filename)
       try {
-        expect(reopened.pragma('user_version', { simple: true })).toBe(12)
+        expect(reopened.pragma('user_version', { simple: true })).toBe(13)
         expect(reopened.prepare('SELECT name, points FROM students').get()).toEqual({ name: '迁移学生', points: 4 })
       } finally { reopened.close() }
     } finally { if (upgraded.open) upgraded.close() }
