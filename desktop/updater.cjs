@@ -89,6 +89,15 @@ function createUpdater({ app, autoUpdater, dialog, getWindow, beforeInstall, wri
       if (!disposed) await autoUpdater.quitAndInstall(false, true)
     } catch (error) {
       if (stopping) await recoverInstall(error)
+      else if (error.code === 'ERR_UPDATE_CACHE_INVALID') {
+        downloaded = undefined
+        writeLog(error.stack || String(error))
+        try { await autoUpdater.discardDownload?.() }
+        catch (cleanupError) { writeLog(String(cleanupError)) }
+        if (disposed) return
+        status('idle')
+        await failure(t('更新包已丢失或损坏。请点击“检查更新”重新下载。', 'The update is missing or damaged. Use Check for updates to download it again.'))
+      }
       else {
         writeLog(error.stack || String(error))
         await failure(t('安装准备失败，应用仍可继续使用。请重试或通过“文件 → 下载最新安装包”手动安装。', 'Installation could not be prepared. Keep using the app, retry, or use File → Download latest installer to install manually.'))

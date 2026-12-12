@@ -4,7 +4,7 @@ import { hasClassOwnerAccess } from '@/lib/class-access'
 import { Archive, Trash2, Plus, Download, Database, ShieldCheck, Settings2, School, UserRound, Upload, Save, Check, X, Sparkles, BookOpen, HandHeart, HeartPulse, Shapes, RefreshCw, GraduationCap } from 'lucide-react'
 import { Button, Checkbox, Dialog, Field, FileInput, Input, Select, Textarea } from '@/components/ui'
 import { studentArchiveReasonIds, studentArchiveReasons, MAX_ARCHIVE_NOTE_LENGTH } from '@/lib/data/student-archive'
-import { parseStudentList } from '@/lib/student-import'
+import { parseStudentRow } from '@/lib/student-import'
 import { MAX_BACKUP_MB, MAX_BACKUP_BYTES } from '@/lib/shop'
 import { translator, categories, categoryName, localizedUserText, errorMessage } from '@/lib/i18n'
 import type { Locale, Student, Classroom } from '@/lib/types'
@@ -32,9 +32,27 @@ export function StudentDialog({ client, locale, student, importing, onClose }: {
   const [archiveReason, setArchiveReason] = useState('unspecified'), [archiveNote, setArchiveNote] = useState('')
   const groups = client.state?.groups.filter(group => group.class_id === client.classId) ?? []
   const [importedIds, setImportedIds] = useState<string[] | null>(null)
-  const parsed = parseStudentList(lines)
+  const [pendingImport, setPendingImport] = useState('')
+  const [checkedImport, setCheckedImport] = useState(false)
+  const parsed = lines.split(/\r?\n/).flatMap((line, index) =>
+    line.trim() ? [{ ...parseStudentRow(line), lineNumber: index + 1 }] : [])
+  async function checkImport() {
+    const query = new URLSearchParams({ classId: client.classId, importId: pendingImport })
+    let saved = false
+    const ok = await client.run(async () => {
+      const { ids } = await api<{ ids: string[] | null }>(`students/import?${query}`)
+      if (ids) {
+        saved = true
+        setImportedIds(ids)
+      } else setCheckedImport(true)
+    })
+    if (ok && saved) {
+      client.setNotice({ text: t('这批学生已导入，名单已刷新。', 'This batch was imported. Roster refreshed.'), error: false })
+      onClose()
+    }
+  }
   const ambiguous = parsed.some(row => row.ambiguous), invalid = parsed.some(row => row.invalid)
-  return <Dialog open onClose={() => { if (!importing || !client.busy) onClose() }} icon={importing ? Upload : UserRound} title={importing ? t('批量导入学生', 'Import students') : student ? t('编辑学生', 'Edit student') : t('添加学生', 'Add a student')} description={importing ? t('每行一名学生，姓名和学号用空格、逗号或分号分隔。每次最多 500 名。', 'One student per line. Separate the name and student number with a comma, semicolon or space. Up to 500 students.') : undefined}>
+  return <Dialog open onClose={() => { if (!importing || !client.busy) onClose() }} icon={importing ? Upload : UserRound} title={importing ? t('批量导入学生', 'Import students') : student ? t('编辑学生', 'Edit student') : t('添加学生', 'Add a student')} description={importing ? t('每行一名学生，最多 500 名。姓名和学号用 Tab、逗号或分号分隔。用空格时，仅将末尾含数字的编号识别为学号。', 'Up to 500 students, one per line. Use a tab, comma or semicolon. With spaces, only a final code containing a digit is treated as a student number.') : undefined}>
     {importedIds ? <div className="space-y-4">
       <p role="status">{t(`已导入 ${importedIds.length} 名学生，名单暂未刷新。`, `Imported ${importedIds.length} students. The roster could not be refreshed.`)}</p>
       <Button busy={client.busy} onClick={async () => {
@@ -43,6 +61,7 @@ export function StudentDialog({ client, locale, student, importing, onClose }: {
     </div> : <form className="form-stack" onSubmit={async event => {
       event.preventDefault()
       let receipt: string[] | null = null
+      let uncertain = false
       const details = { name, studentNo: number }
       const nextGroupId = groupId === 'ungrouped' ? null : groupId
       const ok = await client.run(async () => {
@@ -52,25 +71,65 @@ export function StudentDialog({ client, locale, student, importing, onClose }: {
             groupId: nextGroupId !== (student.group_id ?? null) ? nextGroupId : undefined,
           })
         }
-        const result = await api<{ ids: string[] }>('students', 'POST', {
-          classId: client.classId,
-          students: importing ? parsed : [details],
-          groupId: nextGroupId ?? undefined,
-        })
-        if (importing) receipt = result.ids
+        const importId = importing ? pendingImport || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined
+        try {
+          const result = await api<{ ids: string[] }>('students', 'POST', {
+            classId: client.classId,
+            students: importing ? parsed.map(({ name, studentNo }) => ({ name, studentNo })) : [details],
+            groupId: nextGroupId ?? undefined,
+            importId,
+          })
+          if (importing) {
+            if (!Array.isArray(result?.ids) || result.ids.length !== parsed.length || result.ids.some(id => typeof id !== 'string' || !id)) throw new ApiError('networkError', 0)
+            receipt = result.ids
+          }
+        } catch (error) {
+          if (importId && (!(error instanceof ApiError) || error.status < 400 || error.status >= 500)) {
+            uncertain = true
+            setPendingImport(importId)
+            setCheckedImport(false)
+          }
+          throw error
+        }
       }, t('学生信息已保存。', 'Students saved.'))
       if (ok) onClose()
       else if (receipt) { setImportedIds(receipt); client.setNotice(null) }
+      else if (uncertain) client.setNotice(null)
     }}>
-      {importing ? <Field label={t('学生名单', 'Student list')} id="student-list"><Textarea id="student-list" value={lines} onChange={event => { setLines(event.target.value); setAcceptNames(false) }} required placeholder={locale === 'zh' ? '林小橙 01\n陈子禾 02' : 'Olivia, 01\nNoah, 02'} /><p className="mt-2 text-xs text-muted">{parsed.length} {t('名学生待导入', 'students to import')}</p></Field> : <><Field label={t('学生姓名', 'Student name')} id="student-name"><Input id="student-name" required maxLength={80} autoFocus value={name} onChange={event => setName(event.target.value)} placeholder={t('例如：林小橙', 'For example: Olivia')} /></Field><Field label={t('学号（选填）', 'Student number (optional)')} id="student-number"><Input id="student-number" maxLength={30} value={number} onChange={event => setNumber(event.target.value)} placeholder={t('例如：01，可留空', 'For example: 01, or leave blank')} /></Field></>}
-      {importing && parsed.length > 0 && <div className="space-y-3"><div className="table-wrap max-h-40 overflow-y-auto rounded-xl border border-line"><table className="data-table"><thead><tr><th>{t('姓名预览', 'Name preview')}</th><th>{t('学号', 'Student number')}</th></tr></thead><tbody>{parsed.slice(0, 20).map((row, index) => <tr key={index}><td>{row.name}</td><td>{row.studentNo || '—'}</td></tr>)}</tbody></table></div>{invalid && <p role="alert" className="text-sm text-danger">{t('有无效行，请检查姓名、学号长度、引号以及列数（每行最多两列）。', 'Some rows are invalid. Check names, number lengths, quotes, and the two-column limit.')}</p>}{ambiguous && <label className="flex items-start gap-3 text-sm leading-relaxed"><Checkbox checked={acceptNames} onCheckedChange={setAcceptNames} /><span>{t('部分行只有空格且没有明确学号。我确认将整行作为完整姓名保留。', 'Some space-separated rows have no clear student number. Keep each entire row as the full name.')}</span></label>}</div>}
+      {importing ? <Field label={t('学生名单', 'Student list')} id="student-list"><Textarea id="student-list" readOnly={client.busy || !!pendingImport} value={lines} onChange={event => { setLines(event.target.value); setAcceptNames(false) }} required placeholder={locale === 'zh' ? '林小橙 01\n陈子禾 02' : 'Olivia, 01\nNoah, 02'} /><p className="mt-2 text-xs text-muted">{parsed.length} {t('名学生待导入', 'students to import')}</p></Field> : <><Field label={t('学生姓名', 'Student name')} id="student-name"><Input id="student-name" required maxLength={80} autoFocus value={name} onChange={event => setName(event.target.value)} placeholder={t('例如：林小橙', 'For example: Olivia')} /></Field><Field label={t('学号（选填）', 'Student number (optional)')} id="student-number"><Input id="student-number" maxLength={30} value={number} onChange={event => setNumber(event.target.value)} placeholder={t('例如：01，可留空', 'For example: 01, or leave blank')} /></Field></>}
+      {importing && parsed.length > 500 && <p role="alert">{t('每次最多导入 500 名学生。', 'Import up to 500 students at a time.')}</p>}
+      {importing && parsed.length > 0 && parsed.length <= 500 && <div className="space-y-3">
+        <div className="table-wrap max-h-40 overflow-y-auto rounded-xl border border-line">
+          <table className="data-table">
+            <thead><tr><th>{t('原行号', 'Line')}</th><th>{t('姓名预览', 'Name preview')}</th><th>{t('学号', 'Student number')}</th><th>{t('检查', 'Review')}</th></tr></thead>
+            <tbody>{parsed.map(row => <tr key={row.lineNumber}>
+              <td>{row.lineNumber}</td><td>{row.name}</td><td>{row.studentNo || '—'}</td>
+              <td>{row.invalid ? t('无效', 'Invalid') : row.ambiguous && t('整行作姓名', 'Full line as name')}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        {invalid && <p role="alert" className="text-sm text-danger">{t('有无效行，请检查姓名、学号长度、引号以及列数（每行最多两列）。', 'Some rows are invalid. Check names, number lengths, quotes, and the two-column limit.')}</p>}
+        {ambiguous && <>
+          <ul className="max-h-32 overflow-y-auto break-words text-sm">
+            {parsed.filter(row => row.ambiguous).map(row => <li key={row.lineNumber}>{t(`第 ${row.lineNumber} 行`, `Line ${row.lineNumber}`)} · {row.name} · {t('学号为空', 'No student number')}</li>)}
+          </ul>
+          <label className="flex items-start gap-3 text-sm leading-relaxed">
+            <Checkbox checked={acceptNames} disabled={client.busy || !!pendingImport} onCheckedChange={setAcceptNames} />
+            <span>{t('我确认将上述各行作为完整姓名保留。', 'Keep each line listed above as the full name.')}</span>
+          </label>
+        </>}
+      </div>}
+      {pendingImport && <div role="alert" className="space-y-3 text-sm">
+        <p>{checkedImport ? t('暂未查到这批导入记录，可以安全重试。', 'No receipt found yet. You can safely retry this batch.') : t('暂时无法确认这批学生是否已导入。可先核对结果，重试同一批次不会重复添加。', 'Import result unknown. Check the result first or retry this batch safely without duplicates.')}</p>
+        <Button type="button" busy={client.busy} onClick={checkImport}>{t('核对导入结果', 'Check import status')}</Button>
+      </div>}
       {(student || groups.length > 0) && <Field id="student-group" label={importing ? t('导入到小组（选填）', 'Import to group (optional)') : t('所属小组', 'Group')}>
-        <Select id="student-group" value={groupId} onValueChange={setGroupId} disabled={client.busy || groups.length === 0} options={[
+        <Select id="student-group" value={groupId} onValueChange={setGroupId} disabled={client.busy || !!pendingImport || groups.length === 0} options={[
           { value: 'ungrouped', label: t('未分组', 'Ungrouped') },
           ...groups.map(group => ({ value: group.id, label: group.name })),
         ]} />
       </Field>}
-      <Button type="submit" variant="primary" busy={client.busy} disabled={importing && (parsed.length > 500 || !lines.trim() || invalid || (ambiguous && !acceptNames))} className="w-full">{importing ? <Upload size={16} /> : <Save size={16} />}{importing ? t('导入学生', 'Import students') : t('保存学生', 'Save student')}</Button>
+      <Button type="submit" variant="primary" busy={client.busy} disabled={importing && (parsed.length > 500 || !lines.trim() || invalid || (ambiguous && !acceptNames))} className="w-full">{importing ? <Upload size={16} /> : <Save size={16} />}{pendingImport ? t('重试本次导入', 'Retry this import') : importing ? t('导入学生', 'Import students') : t('保存学生', 'Save student')}</Button>
     </form>}
     {student && <section className="mt-6 space-y-3 border-t border-line pt-5" aria-label={t('转学或离班', 'Transfer or leave class')}>
       <p className="text-sm leading-relaxed text-muted">{t('转学或离班时可归档学生，保留积分、宠物、徽章和全部历史。归档后退出在班名单、人数统计和日常操作，可从“归档”恢复。', 'Archive students who transfer or leave. Points, pets, badges and history are kept. Archived students leave the active roster, count and daily activities. Restore them from Archive.')}</p>
@@ -120,6 +179,42 @@ export function SettingsDialog({ client, locale, onClose }: { client: GardenClie
   const { user, classes } = client.state!
   const ownedClasses = classes.filter(hasClassOwnerAccess)
   const globalAdmin = classes.some(classroom => classroom.role === 'global_admin')
+  const [exportClass, setExportClass] = useState('all')
+  const fileRead = useRef(0)
+  async function readBackup(file: File) {
+    const read = ++fileRead.current
+    restoreLock.current = false
+    setRestoreError('')
+    setImportResult(null)
+    setRestore(null)
+    setFilename('')
+    client.setNotice(null)
+    try {
+      if (file.size > MAX_BACKUP_BYTES) throw new ApiError('backupTooLarge')
+      const contents = await file.text()
+      if (read !== fileRead.current) return
+      const parsed: unknown = JSON.parse(contents)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ApiError('invalidBackup')
+      setRestore(parsed)
+      setFilename(file.name)
+    } catch (error) {
+      if (read !== fileRead.current) return
+      const failure = error instanceof ApiError ? error : new ApiError('invalidBackup')
+      setRestoreError(errorMessage(failure.code, locale))
+      client.report(failure)
+    }
+  }
+  async function downloadBackup() {
+    const single = exportClass !== 'all'
+    const path = single ? `backup?classId=${encodeURIComponent(exportClass)}` : 'backup'
+    const data = await api(path)
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `pet-garden-${single ? `${exportClass}-` : ''}${new Date().toISOString().slice(0, 10)}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
   async function importBackup() {
     if (client.busy || restoreLock.current || restore === null) return
     setRestoreError('')
@@ -157,11 +252,25 @@ export function SettingsDialog({ client, locale, onClose }: { client: GardenClie
   }
   return <Dialog open onClose={() => { if (!client.busy) onClose() }} icon={Settings2} title={t('设置与数据', 'Settings & data')} className="flex max-h-[90dvh] flex-col overflow-hidden">
     <div className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-1 pb-2"><section><div className="mb-3 flex flex-wrap items-center justify-between gap-3"><h3 className="flex items-center gap-2 font-semibold"><UserRound size={18} />{t('我的教师资料', 'My teacher profile')}</h3><Button ref={profileButton} variant="ghost" disabled={client.busy} onClick={() => setEditingProfile(value => !value)}>{editingProfile ? t('收起编辑', 'Close editor') : t('编辑资料', 'Edit profile')}</Button></div>{editingProfile ? <TeacherProfileForm client={client} locale={locale} onSaved={() => { setEditingProfile(false); requestAnimationFrame(() => profileButton.current?.focus()) }} /> : <><p className="break-words font-medium">{user.display_name}</p><p className="mt-2 break-words text-sm leading-relaxed text-muted">{user.subject} · {teachingRoleName(user.teaching_role, locale)}</p><p className="mt-2 break-words text-xs text-muted">{t('用户名：', 'Username: ')}{user.username}</p></>}<p className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-muted"><ShieldCheck size={16} className="shrink-0" />{t('班级成员及全局管理员可访问班级数据。每班的规则、成长和商店独立，修改资料不改变历史署名。', 'Class members and global admins can access class data. Rules, growth settings and rewards are separate for each class. Profile edits do not change historical names.')}</p></section>
-      <section className="border-t border-line pt-6"><h3 className="mb-3 flex items-center gap-2 font-semibold"><Database size={18} />{t('备份与导入', 'Backup & import')}</h3><p className="mb-4 text-sm leading-relaxed text-muted">{globalAdmin ? t('全局管理员可导出全部班级的学生、规则、成长设置和历史，以及自己的初始模板。不包含其他教师的个人模板、账号密码、成员权限或邀请码。', 'Global admins can export all classes, students, rules, growth settings and history, plus their own initial template. Other teachers’ personal templates, credentials, permissions and invitation codes are excluded.') : process.env.NEXT_PUBLIC_DESKTOP === 'true' ? t('数据保存在这台电脑的 SQLite 数据库中，不会自动同步。请定期导出备份。备份包含本人负责的班级及个人初始模板，不包含仅共管班级、账号密码、成员权限或邀请码。', 'Data is stored in SQLite on this computer and does not sync automatically. Export backups regularly. Backups include your owned classes and initial template, but exclude co-admin-only classes, account credentials, membership permissions and invitation codes.') : t('数据保存在服务器 SQLite 中。备份只包含你当前负责的班级及各班的学生、独立规则、成长设置、历史、徽章、商品和兑换，并可含个人初始模板；不包含仅共管班级、账号密码、成员权限或邀请码。', 'Data is stored in server-side SQLite. Backups include only classes you own, with their students, class-specific rules, growth settings, history, badges, rewards and redemptions, and may include your initial template. Co-admin-only classes, account credentials, membership permissions and invitation codes are excluded.')}</p><div className="flex flex-wrap gap-3"><Button busy={client.busy} disabled={!ownedClasses.length} onClick={() => client.run(async () => {
-        const data = await api('backup'); const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = `pet-garden-${new Date().toISOString().slice(0, 10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
-      }, process.env.NEXT_PUBLIC_DESKTOP === 'true' ? undefined : globalAdmin ? t('全部班级备份已导出。', 'Backup of all classes exported.') : t('本人负责班级的备份已导出。', 'Backup of your owned classes exported.'))}><Download size={16} />{globalAdmin ? t('导出全部班级', 'Export all classes') : t('导出负责班级', 'Export owned classes')}</Button><FileInput label={t('选择备份文件', 'Choose backup')} accept="application/json,.json" disabled={client.busy || recovery !== null} onChange={async event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file || client.busy || recovery) return; restoreLock.current = false; setRestoreError(''); setImportResult(null); setRestore(null); try { if (file.size > MAX_BACKUP_BYTES) throw new ApiError('backupTooLarge'); const parsed: unknown = JSON.parse(await file.text()); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ApiError('invalidBackup'); setRestore(parsed); setFilename(file.name) } catch (error) { const failure = error instanceof ApiError ? error : new ApiError('invalidBackup'); setRestoreError(errorMessage(failure.code, locale)); client.report(failure) } }} /></div>
+      <section className="border-t border-line pt-6"><h3 className="mb-3 flex items-center gap-2 font-semibold"><Database size={18} />{t('备份与导入', 'Backup & import')}</h3><p className="mb-4 text-sm leading-relaxed text-muted">{globalAdmin ? t('全局管理员可导出全部班级的学生、规则、成长设置和历史，以及自己的初始模板。不包含其他教师的个人模板、账号密码、成员权限或邀请码。', 'Global admins can export all classes, students, rules, growth settings and history, plus their own initial template. Other teachers’ personal templates, credentials, permissions and invitation codes are excluded.') : process.env.NEXT_PUBLIC_DESKTOP === 'true' ? t('数据保存在这台电脑的 SQLite 数据库中，不会自动同步。请定期导出备份。备份包含本人负责的班级及个人初始模板，不包含仅共管班级、账号密码、成员权限或邀请码。', 'Data is stored in SQLite on this computer and does not sync automatically. Export backups regularly. Backups include your owned classes and initial template, but exclude co-admin-only classes, account credentials, membership permissions and invitation codes.') : t('数据保存在服务器 SQLite 中。备份只包含你当前负责的班级及各班的学生、独立规则、成长设置、历史、徽章、商品和兑换，并可含个人初始模板；不包含仅共管班级、账号密码、成员权限或邀请码。', 'Data is stored in server-side SQLite. Backups include only classes you own, with their students, class-specific rules, growth settings, history, badges, rewards and redemptions, and may include your initial template. Co-admin-only classes, account credentials, membership permissions and invitation codes are excluded.')}</p>
+      {ownedClasses.length > 0 && <Field id="export-class" label={t('备份范围', 'Backup scope')}>
+        <Select id="export-class" value={exportClass} disabled={client.busy} onValueChange={setExportClass} options={[
+          { value: 'all', label: globalAdmin ? t('全部班级', 'All classes') : t('全部负责班级', 'All owned classes') },
+          ...ownedClasses.map(item => ({ value: item.id, label: item.graduated_at == null ? item.name : `${item.name} · ${t('已毕业', 'Graduated')}` }))
+        ]} />
+      </Field>}
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button busy={client.busy} disabled={!ownedClasses.length} onClick={() => client.run(downloadBackup, process.env.NEXT_PUBLIC_DESKTOP === 'true' ? undefined : t('备份已导出。', 'Backup exported.'))}>
+          <Download size={16} />{exportClass !== 'all' ? t('导出所选班级', 'Export selected class') : globalAdmin ? t('导出全部班级', 'Export all classes') : t('导出负责班级', 'Export owned classes')}
+        </Button>
+        <FileInput label={t('选择备份文件', 'Choose backup')} accept="application/json,.json" disabled={client.busy || recovery !== null} onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file && !client.busy && !recovery) void readBackup(file)
+        }} />
+      </div>
       {!ownedClasses.length && <p className="mt-3 text-xs leading-relaxed text-muted">{t('你目前没有负责的班级，无法导出共管班级。可向该班负责人索取备份。', 'You do not own any classes, so co-managed classes cannot be exported. Ask the class owner for a backup.')}</p>}
-      <p className="mt-3 text-xs leading-relaxed text-muted">{t(`导入文件最大 ${MAX_BACKUP_MB} MB。导入将创建新班级副本，不会覆盖现有班级、共管数据或你的个人初始模板，也不会恢复其他教师权限。`, `Import files can be up to ${MAX_BACKUP_MB} MB. Import creates new class copies without replacing existing classes, co-managed data or your initial template. Other teachers’ access is not restored.`)}</p>
+      <p className="mt-3 text-xs leading-relaxed text-muted">{t(`导入文件最大 ${MAX_BACKUP_MB} MiB。导入将创建新班级副本，不会覆盖现有班级、共管数据或你的个人初始模板，也不会恢复其他教师权限。`, `Import files can be up to ${MAX_BACKUP_MB} MiB. Import creates new class copies without replacing existing classes, co-managed data or your initial template. Other teachers’ access is not restored.`)}</p>
       {restore !== null && <div className="mt-4 rounded-xl border border-[#ded4f6] bg-[#f8f5ff] p-4"><p className="mb-3 break-words text-sm leading-relaxed">{filename}<br />{t('确认导入为新的班级副本？你将成为副本负责人，原有班级保持不变；如需共同管理，请重新邀请教师。', 'Import as new class copies? You will own the copies. Existing classes stay unchanged; invite teachers again if you want to share the copies.')}</p><div className="flex flex-wrap gap-2"><Button variant="primary" busy={client.busy} onClick={importBackup}><Check size={16} />{t('确认导入新副本', 'Import new copies')}</Button><Button variant="ghost" disabled={client.busy} onClick={() => setRestore(null)}><X size={16} />{t('取消', 'Cancel')}</Button></div></div>}
       {restoreError && <p role="alert" className="mt-3 text-sm leading-relaxed text-danger">{restoreError}</p>}
       {recovery && <div role="alert" className="mt-4 space-y-3 rounded-xl border border-line bg-[#f5f2ff] p-4"><p className="text-sm leading-relaxed">{recovery === 'saved' ? t('导入已成功，副本编号已保留。最新班级数据尚未加载，请重新加载，不要重复导入。', 'Import succeeded and the copy IDs are kept. The latest class data has not loaded. Reload without importing again.') : t('暂时无法确认导入结果，班级副本可能已创建。已暂停导入，请重新加载并核对班级列表，避免重复创建副本。', 'The import result is unknown; class copies may already exist. Import is paused. Reload and check the class list to avoid creating duplicates.')}</p><Button busy={client.busy} onClick={reloadImport}><RefreshCw size={16} aria-hidden="true" />{t('重新加载班级', 'Reload classes')}</Button></div>}

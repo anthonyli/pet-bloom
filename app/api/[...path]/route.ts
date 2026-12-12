@@ -132,6 +132,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ path: 
       await garden.setStudentArchived(actor, parts[1], parts[2] === 'archive', parts[2] === 'archive' ? await body(request) : {})
     } else if (method === 'GET' && parts[0] === 'students' && parts[2] === 'history' && parts.length === 3) {
       result = await garden.studentHistory(actor, parts[1], Number(request.nextUrl.searchParams.get('offset') || 0))
+    } else if (method === 'GET' && path === 'students/import') {
+      const query = request.nextUrl.searchParams
+      const receipt = await garden.studentImportReceipt(actor, query.get('classId') ?? '', query.get('importId') ?? '')
+      result = { ids: receipt ? JSON.parse(receipt.student_ids) : null }
     } else if (method === 'POST' && path === 'students') {
       result = { ids: await garden.addStudents(actor, await body(request)) }
     } else if (method === 'PATCH' && parts[0] === 'students' && parts.length === 2) {
@@ -166,7 +170,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ path: 
     } else if (method === 'POST' && parts[0] === 'redemptions' && parts[2] === 'undo' && parts.length === 3) {
       await garden.undoRedemption(actor, parts[1])
     } else if (method === 'GET' && path === 'backup') {
-      return NextResponse.json(await exportBackup(garden, actor), { headers: { 'Content-Disposition': `attachment; filename="pet-garden-${Date.now()}.json"`, 'Cache-Control': 'no-store' } })
+      return NextResponse.json(await exportBackup(garden, actor, request.nextUrl.searchParams.get('classId') ?? undefined), { headers: { 'Content-Disposition': `attachment; filename="pet-garden-${Date.now()}.json"`, 'Cache-Control': 'no-store' } })
     } else if (method === 'POST' && path === 'restore') {
       result = await restoreBackup(garden, actor, await body(request, MAX_BACKUP_BYTES))
     } else if (method === 'POST' && path === 'demo') {

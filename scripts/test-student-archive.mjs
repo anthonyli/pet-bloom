@@ -126,6 +126,35 @@ try {
     assert.deepEqual(after.archived_students, [])
     assert.deepEqual(errors, [])
     await screenshot('restored-mobile')
+    // Import a namesake after restoring the original student. Losing the response
+    // must not create a third student or change the restored identity.
+    await button(t('导入名单', 'Import')).click()
+    const list = page.locator('#student-list')
+    await list.fill([...Array.from({ length: 20 }, (_, index) => `Student,${index}`), '测试姓名 ABC'].join('\n'))
+    await dialog().getByText(t('第 21 行 · 测试姓名 ABC · 学号为空', 'Line 21 · 测试姓名 ABC · No student number')).waitFor()
+    const submit = dialog().locator('button[type="submit"]')
+    assert.ok(await submit.isDisabled())
+    await dialog().getByRole('checkbox').click()
+    assert.ok(await submit.isEnabled())
+    await list.fill('测试姓名 ABC')
+    assert.ok(await submit.isDisabled())
+    await list.fill(`${name}\t002`)
+    const imports = []
+    await page.route('**/api/students', async route => {
+      imports.push(route.request().postDataJSON().importId)
+      const response = await route.fetch()
+      if (imports.length === 1) return route.abort('failed')
+      return route.fulfill({ response })
+    })
+    await submit.click()
+    await button(t('重试本次导入', 'Retry this import')).click()
+    await waitDialogClosed()
+    assert.ok(imports[0])
+    assert.deepEqual(imports, [imports[0], imports[0]])
+    const roster = (await request(`state?classId=${classId}`)).students
+    assert.deepEqual(roster.map(row => row.student_no).sort(), ['001', '002'])
+    assert.equal(roster.find(row => row.student_no === '001').id, studentId)
+    assert.deepEqual(errors, [])
     results.push({ locale, archivePosts, restorePosts, historyGets, preservedIdentity: true, preservedHistory: true, mobileOverflow: false, pageErrors: errors })
     await context.close()
   }

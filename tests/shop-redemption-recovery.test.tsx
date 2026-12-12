@@ -116,7 +116,7 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     await renderShop()
     await redeem()
     expect(posts).toBe(1)
-    expect(document.body.textContent).toContain('复现学生 的「隔离彩笔」兑换已保存')
+    expect(document.body.textContent).toContain('复现学生 · 01 的「隔离彩笔」兑换已保存')
     expect(document.body.textContent).not.toContain('请稍后重试')
     expect(button('兑换 · 隔离彩笔')?.disabled).toBe(true)
     expect(button('添加商品')?.disabled).toBe(true)
@@ -137,7 +137,7 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     await act(async () => { button('奖励商店')?.click() })
     await redeem()
     expect(posts).toBe(2)
-    expect(document.body.textContent).toContain('已为复现学生兑换「隔离彩笔」。')
+    expect(document.body.textContent).toContain('已为复现学生 · 01兑换「隔离彩笔」。')
   })
 
   it('POST 成功后刷新断网同样按已保存锁定，恢复失败不会新增兑换', async () => {
@@ -157,7 +157,7 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     await renderShop()
     await redeem()
     expect(posts).toBe(1)
-    expect(document.body.textContent).toContain('暂时无法确认复现学生是否已兑换「隔离彩笔」')
+    expect(document.body.textContent).toContain('暂时无法确认复现学生 · 01是否已兑换「隔离彩笔」')
     expect(document.body.textContent).not.toContain('请检查网络后重试')
     await act(async () => { button('兑换 · 隔离彩笔')?.click() })
     expect(posts).toBe(1)
@@ -180,7 +180,7 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     failure = null
     await redeem()
     expect(posts).toBe(2)
-    expect(document.body.textContent).toContain('已为复现学生兑换「隔离彩笔」。')
+    expect(document.body.textContent).toContain('已为复现学生 · 01兑换「隔离彩笔」。')
   })
 
   it('请求尚未返回时重复点击只发送一次', async () => {
@@ -196,14 +196,14 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     await pending
     await settle()
     expect(posts).toBe(1)
-    expect(document.body.textContent).toContain('已为复现学生兑换「隔离彩笔」。')
+    expect(document.body.textContent).toContain('已为复现学生 · 01兑换「隔离彩笔」。')
   })
 
   it('英文界面和背景兑换沿用同一恢复，不把刷新失败当成可重试的写操作', async () => {
     failure = 'state-500'
     await renderShop('en')
     await redeem('Redeem · Isolated crayons')
-    expect(document.body.textContent).toContain('The redemption of Isolated crayons for 复现学生 was saved')
+    expect(document.body.textContent).toContain('The redemption of Isolated crayons for 复现学生 · 01 was saved')
     expect(button('Redeem · Isolated crayons')?.disabled).toBe(true)
     await act(async () => { button('Reload and check records')?.click() })
     expect(posts).toBe(1)
@@ -214,7 +214,7 @@ describe('普通奖励兑换的刷新失败不能再次扣费', () => {
     const garden = petBackgroundById('garden')!
     await redeem(`兑换背景 · ${garden.name.zh} · 1 枚徽章`)
     expect(posts).toBe(1)
-    expect(document.body.textContent).toContain(`复现学生 的「${garden.name.zh}」兑换已保存`)
+    expect(document.body.textContent).toContain(`复现学生 · 01 的「${garden.name.zh}」兑换已保存`)
     expect(button(`兑换背景 · ${garden.name.zh} · 1 枚徽章`)?.disabled).toBe(true)
   })
 })

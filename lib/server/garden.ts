@@ -373,14 +373,27 @@ export class Garden {
       await this.db.prepare('DELETE FROM class_invites WHERE class_id = ?').run(classId)
     }).immediate()
   }
+  async studentImportReceipt(actor: string, classId: string, importId: string) {
+    await this.classroom(actor, classId)
+    return await this.db.prepare('SELECT payload_hash, student_ids FROM student_imports WHERE class_id = ? AND actor_id = ? AND import_id = ?')
+      .get(classId, actor, importId) as { payload_hash: string; student_ids: string } | undefined
+  }
   async addStudents(actor: string, input: unknown) {
-    const { classId, students, groupId } = z.object({
+    const { classId, students, groupId, importId } = z.object({
       classId: text,
+      importId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
       students: z.array(studentDetailsSchema).min(1).max(500),
       groupId: text.nullable().optional()
     }).parse(input)
     return await this.db.transaction(async () => {
-      await this.classroom(actor, classId)
+      const hash = importId && createHash('sha256').update(JSON.stringify([students, groupId])).digest('hex')
+      if (importId) {
+        const receipt = await this.studentImportReceipt(actor, classId, importId)
+        if (receipt) {
+          if (receipt.payload_hash !== hash) throw new DomainError('invalidInput', 409)
+          return JSON.parse(receipt.student_ids) as string[]
+        }
+      } else await this.classroom(actor, classId)
       if (groupId) await this.requireClassGroup(classId, groupId)
       const ids = students.map(() => uuid())
       const statements: Statement[] = students.map((student, index) => ({
@@ -388,6 +401,10 @@ export class Garden {
         args: [ids[index], classId, student.name, student.studentNo, now()]
       }))
       if (groupId) for (const id of ids) statements.push({ sql: assignGroupMemberSql, args: [groupId, id] })
+      if (importId && hash) statements.push({
+        sql: 'INSERT INTO student_imports (class_id, actor_id, import_id, payload_hash, student_ids) VALUES (?, ?, ?, ?, ?)',
+        args: [classId, actor, importId, hash, JSON.stringify(ids)]
+      })
       await this.db.batch(statements)
       return ids
     }).immediate()

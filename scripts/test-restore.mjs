@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -93,7 +93,31 @@ try {
         if (scenario === 'saved-network') return route.abort('failed')
         return route.fulfill({ status: 500, json: { error: 'serverError' } })
       })
+      if (scenario === 'success') {
+        await dialog.getByLabel(locale === 'zh' ? '备份范围' : 'Backup scope').click()
+        await page.getByRole('option', { name: 'Restore QA B', exact: true }).click()
+        const download = page.waitForEvent('download')
+        await dialog.getByRole('button', { name: locale === 'zh' ? '导出所选班级' : 'Export selected class' }).click()
+        const contents = await readFile(await (await download).path(), 'utf8')
+        const selected = JSON.parse(contents)
+        assert.deepEqual(selected.classes.map(row => row.id), [originals[1]])
+        assert.equal(contents, JSON.stringify(selected))
+        // A slow first read must never replace the file confirmed by the teacher.
+        await page.evaluate(() => {
+          const text = File.prototype.text
+          File.prototype.text = function () {
+            if (this.name !== 'slow.json') return text.call(this)
+            return new Promise(resolve => { window.finishRead = () => resolve('{}') })
+          }
+        })
+        await dialog.getByLabel(words.file, { exact: true }).setInputFiles({ name: 'slow.json', mimeType: 'application/json', buffer: Buffer.from('{}') })
+        await page.waitForFunction(() => !!window.finishRead)
+      }
       await chooseFile(scenario === 'rejected-400' ? { version: 7 } : backup)
+      if (scenario === 'success') {
+        await dialog.getByText('restore-qa.json', { exact: false }).waitFor()
+        await page.evaluate(() => window.finishRead())
+      }
       await dialog.getByRole('button', { name: words.submit, exact: true }).click()
 
       if (scenario === 'rejected-400') {

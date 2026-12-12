@@ -1,4 +1,5 @@
 'use client'
+import { studentLabels } from '@/lib/student-labels'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Award, Check, Gift, History, LockKeyhole, Palette, Pencil, Plus, RefreshCw, Search, ShoppingBag, Trash2, Undo2, UserRound, X } from 'lucide-react'
 import { Button, Dialog, Field, Input, Select, cn } from '@/components/ui'
@@ -66,7 +67,9 @@ export function ShopDialog({ client, locale, onClose, open = true, initialStuden
   const matchingBackgrounds = new Set(filterPetBackgrounds(petBackgrounds.filter(background => backgrounds.some(item => item.background_id === background.id)), backgroundCategory, backgroundQuery).map(background => background.id))
   const visibleBackgrounds = backgrounds.filter(item => matchingBackgrounds.has(item.background_id!))
   const hasBackgroundFilters = backgroundCategory !== 'all' || backgroundQuery.trim() !== ''
-  const student = students.find(value => value.id === selected) || students[0]
+  const labels = studentLabels([...students, ...client.state!.archived_students])
+  const student = students.find(value => value.id === selected)
+  const studentLabel = student ? labels.get(student.id)! : ''
   const available = student ? student.badge_count - student.spent_badges : 0
   const writesDisabled = client.busy || backgroundWorking || recovery !== null
   const dateFormat = new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { dateStyle: 'short', timeStyle: 'short' })
@@ -105,10 +108,10 @@ export function ShopDialog({ client, locale, onClose, open = true, initialStuden
         try { await api('redemptions', 'POST', { studentId: student.id, itemId: item.id }); saved = true }
         catch (error) { unknown = error instanceof ApiError && error.status === 0; throw error }
       }, background
-        ? t(`已为${student.name}解锁「${item.name.zh}」，可去装扮中选用。`, `${item.name.en} unlocked for ${student.name}. Apply it in Dress up.`)
-        : t(`已为${student.name}兑换「${item.name.zh}」。`, `${item.name.en} redeemed for ${student.name}.`))
+        ? t(`已为${studentLabel}解锁「${item.name.zh}」，可去装扮中选用。`, `${item.name.en} unlocked for ${studentLabel}. Apply it in Dress up.`)
+        : t(`已为${studentLabel}兑换「${item.name.zh}」。`, `${item.name.en} redeemed for ${studentLabel}.`))
       if (!ok && (saved || unknown)) {
-        const next: RedemptionRecovery = { result: saved ? 'saved' : 'unknown', studentName: student.name, itemName: item.name[locale] }
+        const next: RedemptionRecovery = { result: saved ? 'saved' : 'unknown', studentName: studentLabel, itemName: item.name[locale] }
         recoveryLock.current = next; setRecovery(next); setRemoving(null)
         client.setNotice(null)
       }
@@ -135,12 +138,12 @@ export function ShopDialog({ client, locale, onClose, open = true, initialStuden
     </div>}
     {tab !== 'history' && <>
       <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 flex-1 basis-60"><Field id={`${id}-student`} label={t('为谁兑换？', 'Who is redeeming?')}><Select id={`${id}-student`} value={student?.id || ''} disabled={writesDisabled} onValueChange={value => { setSelected(value); setRemoving(null) }} icon={UserRound} placeholder={t('请先添加学生', 'Add a student first')} options={students.map(value => ({ value: value.id, label: value.name }))} aria-describedby={`${id}-balance`} /></Field></div>
+        <div className="min-w-0 flex-1 basis-60"><Field id={`${id}-student`} label={t('为谁兑换？', 'Who is redeeming?')}><Select id={`${id}-student`} value={student?.id || ''} disabled={writesDisabled} onValueChange={value => { setSelected(value); setRemoving(null) }} icon={UserRound} placeholder={students.length ? t('请选择学生', 'Select a student') : t('请先添加学生', 'Add a student first')} options={students.map(value => ({ value: value.id, label: labels.get(value.id)! }))} aria-describedby={`${id}-balance`} /></Field></div>
         {tab === 'shop' && <Button ref={addButton} className="min-h-11 text-xs" disabled={writesDisabled} onClick={event => setEditor({ trigger: event.currentTarget })}><Plus size={16} aria-hidden="true" />{t('添加商品', 'Add reward')}</Button>}
         {tab === 'backgrounds' && onDress && <Button className="min-h-11 text-xs" disabled={writesDisabled || !student} onClick={() => student && onDress(student.id)}><Palette size={15} aria-hidden="true" />{t('去装扮', 'Dress up')}</Button>}
       </div>
       <p id={`${id}-balance`} role="status" className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[#fff4d6] px-4 py-3 text-sm leading-relaxed text-[#76591b]">
-        <Award size={19} className="shrink-0" aria-hidden="true" />{student ? <><span className="min-w-0 break-words">{student.name}</span><span>{t('可用徽章', 'has')}</span><strong className="tabular">{available}</strong><span>{t('枚', available === 1 ? 'badge available' : 'badges available')}</span><span className="text-xs">{t(`（已使用 ${student.spent_badges} 枚）`, `(${student.spent_badges} spent)`)}</span></> : <span>{t('请先在班级中添加学生，再兑换奖励。', 'Add a student to this class before redeeming rewards.')}</span>}
+        <Award size={19} className="shrink-0" aria-hidden="true" />{student ? <><span className="min-w-0 break-words">{studentLabel}</span><span>{t('可用徽章', 'has')}</span><strong className="tabular">{available}</strong><span>{t('枚', available === 1 ? 'badge available' : 'badges available')}</span><span className="text-xs">{t(`（已使用 ${student.spent_badges} 枚）`, `(${student.spent_badges} spent)`)}</span></> : <span>{students.length ? t('请重新选择兑换学生。', 'Select a student to redeem a reward.') : t('请先在班级中添加学生，再兑换奖励。', 'Add a student to this class before redeeming rewards.')}</span>}
       </p>
     </>}
     <section role="tabpanel" id={`${id}-panel-shop`} aria-labelledby={`${id}-tab-shop`} hidden={tab !== 'shop'}>
@@ -226,11 +229,11 @@ export function ShopDialog({ client, locale, onClose, open = true, initialStuden
     </section>
     <section role="tabpanel" id={`${id}-panel-history`} aria-labelledby={`${id}-tab-history`} hidden={tab !== 'history'}>
       {!redemptions.length ? <div className="empty"><History size={36} className="mb-4 text-primary" aria-hidden="true" /><h3 className="font-semibold">{t('暂无兑换记录', 'No redemptions yet')}</h3><p className="mt-2 text-sm leading-relaxed text-muted">{t('兑换商品后，可在这里查看当时操作教师的署名。负责人可退款全班，共同管理员仅可退款自己的兑换。', 'View each redemption with the teacher’s name at the time. Owners may refund any class redemption; co-admins may refund only their own.')}</p></div> : <div className="table-wrap"><table className="data-table"><caption className="sr-only">{t('本班学生的商品兑换与退款记录', 'Reward redemptions and refunds for this class')}</caption><thead><tr><th scope="col">{t('学生 / 时间', 'Student / time')}</th><th scope="col">{t('商品', 'Reward')}</th><th scope="col">{t('操作教师', 'Teacher')}</th><th scope="col">{t('徽章', 'Badges')}</th><th scope="col">{t('操作', 'Action')}</th></tr></thead><tbody>{redemptions.map(redemption => <tr key={redemption.id} className={redemption.undone ? 'text-muted' : ''}>
-        <td><span className="block whitespace-nowrap font-medium">{redemption.student_name}</span><time dateTime={new Date(redemption.created_at).toISOString()} className="mt-1 block whitespace-nowrap text-xs text-muted">{dateFormat.format(redemption.created_at)}</time></td>
+        <td><span className="block whitespace-nowrap font-medium">{(labels.get(redemption.student_id) ?? redemption.student_name)}</span><time dateTime={new Date(redemption.created_at).toISOString()} className="mt-1 block whitespace-nowrap text-xs text-muted">{dateFormat.format(redemption.created_at)}</time></td>
         <td className="min-w-32 break-words">{redemption.item_name[locale]}{redemption.background_id && <span className="mt-1 block text-xs leading-relaxed text-muted">{t('宠物背景 · 退款后撤销解锁', 'Pet background · refund revokes access')}</span>}</td>
         <td className="min-w-32 break-words text-xs leading-relaxed">{operationActorName(redemption, locale)}</td>
         <td className="tabular">{redemption.cost}</td>
-        <td className="whitespace-nowrap">{redemption.undone ? <span className="block max-w-48 whitespace-normal text-xs leading-relaxed">{t('已退款', 'Refunded')}{redemption.undone_by_name && <span className="mt-1 block">{t('退款者：', 'Refunded by: ')}{operationActorName(redemption, locale, true)}</span>}</span> : redemption.can_undo ? <Button variant="ghost" className="min-h-11 text-xs" disabled={writesDisabled} busy={refunding === redemption.id && client.busy} aria-label={t(`为${redemption.student_name}退回「${redemption.item_name.zh}」的 ${redemption.cost} 枚徽章`, `Refund ${redemption.cost} ${redemption.cost === 1 ? 'badge' : 'badges'} to ${redemption.student_name} for ${redemption.item_name.en}`)} onClick={async () => { if (submitting.current || recoveryLock.current || writesDisabled) return; setRefunding(redemption.id); try { if (await client.run(() => api(`redemptions/${redemption.id}/undo`, 'POST', {}), t('兑换已退款，徽章已退回。', 'Redemption refunded. Badges returned.'))) document.getElementById(`${id}-tab-history`)?.focus() } finally { setRefunding(null) } }}><Undo2 size={15} aria-hidden="true" />{t('退款', 'Refund')}</Button> : <span className="text-xs text-muted">{t('仅本人或负责人可退款', 'Author or owner only')}</span>}</td>
+        <td className="whitespace-nowrap">{redemption.undone ? <span className="block max-w-48 whitespace-normal text-xs leading-relaxed">{t('已退款', 'Refunded')}{redemption.undone_by_name && <span className="mt-1 block">{t('退款者：', 'Refunded by: ')}{operationActorName(redemption, locale, true)}</span>}</span> : redemption.can_undo ? <Button variant="ghost" className="min-h-11 text-xs" disabled={writesDisabled} busy={refunding === redemption.id && client.busy} aria-label={t(`为${(labels.get(redemption.student_id) ?? redemption.student_name)}退回「${redemption.item_name.zh}」的 ${redemption.cost} 枚徽章`, `Refund ${redemption.cost} ${redemption.cost === 1 ? 'badge' : 'badges'} to ${(labels.get(redemption.student_id) ?? redemption.student_name)} for ${redemption.item_name.en}`)} onClick={async () => { if (submitting.current || recoveryLock.current || writesDisabled) return; setRefunding(redemption.id); try { if (await client.run(() => api(`redemptions/${redemption.id}/undo`, 'POST', {}), t('兑换已退款，徽章已退回。', 'Redemption refunded. Badges returned.'))) document.getElementById(`${id}-tab-history`)?.focus() } finally { setRefunding(null) } }}><Undo2 size={15} aria-hidden="true" />{t('退款', 'Refund')}</Button> : <span className="text-xs text-muted">{t('仅本人或负责人可退款', 'Author or owner only')}</span>}</td>
       </tr>)}</tbody></table></div>}
     </section>
     {priceEditor && <BackgroundPriceDialog key={priceEditor.id} client={client} locale={locale} item={priceEditor} onClose={() => setPriceEditor(null)} />}

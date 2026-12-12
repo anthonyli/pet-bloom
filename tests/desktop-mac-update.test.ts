@@ -156,9 +156,12 @@ describe.skipIf(process.platform !== 'darwin')('Mac 应用验证和替换事务'
     await expect(verifyBundle(valid, '0.0.1', process.arch)).rejects.toThrow(/Unsafe bundle/)
   })
 
-  it('校验失败不修改现有应用，且不留下待安装计划', async () => {
+  it.each(['missing', 'checksum'])('缓存异常 %s 需要重新下载，保留现有应用', async failure => {
     const root = await directory(), current = await bundle(root), archive = await zip(root, [])
-    await expect(prepare({ archive, sha512: 'incorrect', version: '0.0.2', bundle: current, dataDirectory: path.join(root, 'data'), arch: process.arch, oldVersion: '0.0.1', locale: 'zh' })).rejects.toThrow(/checksum/)
+    if (failure === 'missing') await rm(archive)
+    await expect(prepare({ archive, sha512: 'incorrect', version: '0.0.2', bundle: current, dataDirectory: path.join(root, 'data'), arch: process.arch, oldVersion: '0.0.1', locale: 'zh' })).rejects.toMatchObject({
+      code: 'ERR_UPDATE_CACHE_INVALID', message: expect.stringContaining(failure)
+    })
     await verifyBundle(current, '0.0.1', process.arch)
   })
 
@@ -336,10 +339,17 @@ describe('Mac 更新客户端', () => {
       expect(options.sha512).toBe(hash)
       await writeFile(destination, archive)
     }) }
-    await updater.doDownloadUpdate({ updateInfoAndProvider: { info: { version: '0.0.2' }, provider: { resolveFiles: () => [{ url: new URL(`https://github.com/anthonyli/pet-bloom/releases/download/v0.0.2/${name}`), info: { url: name, sha512: hash, size: archive.length } }] } }, requestHeaders: {} })
+    const download = () => updater.doDownloadUpdate({ updateInfoAndProvider: { info: { version: '0.0.2' }, provider: { resolveFiles: () => [{ url: new URL(`https://github.com/anthonyli/pet-bloom/releases/download/v0.0.2/${name}`), info: { url: name, sha512: hash, size: archive.length } }] } }, requestHeaders: {} })
+    await download()
     expect(updater.httpExecutor.download).toHaveBeenCalledTimes(1)
     expect(downloaded).toHaveBeenCalledTimes(1)
     expect(updater.downloaded).toMatchObject({ sha512: hash, version: '0.0.2' })
+    await writeFile(updater.downloaded.archive, 'damaged')
+    await updater.discardDownload()
+    expect(updater.downloaded).toBeUndefined()
+    await download()
+    expect(updater.httpExecutor.download).toHaveBeenCalledTimes(2)
+    expect(await readFile(updater.downloaded.archive)).toEqual(archive)
     expect(updater.nativeUpdater).toBeUndefined()
     await expect(updater.quitAndInstall()).rejects.toThrow(/not prepared/)
   })
