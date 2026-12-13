@@ -22,6 +22,7 @@ export interface ClassTeachers { teachers: ClassTeacher[]; invitation: { created
 export interface InvitationPreview { id: string; name: string; owner_name: string; already_member: boolean; expires_at: number }
 export interface OperationActor { actor_user_id: string | null; actor_name: string; actor_subject: string; undone_by_user_id: string | null; undone_by_name: string; undone_by_subject: string; can_undo: boolean }
 export interface Student {
+  family_access_disabled?: boolean
   id: string; class_id: string; name: string; student_no: string; archived_at: number | null; archive_reason: StudentArchiveReason | null; archive_note: string | null; group_id: string | null;
   points: number; pet_id: string | null; pet_exp: number; generation: number;
   badge_count: number; spent_badges: number; status?: PetStatus;

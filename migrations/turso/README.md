@@ -21,6 +21,14 @@ pnpm db:migrate  # 备份 → 迁移演练 → 原子迁移
 
 `012-class-groups.json` 新增班级小组表 `class_groups` 与成员表 `class_group_members`。已有班级和学生行不改写；没有成员记录的学生保持未分组。Migration 012 adds class group tables after graduation. Existing class and student rows stay unchanged, and students without a membership remain ungrouped.
 
+`014-family-access.json` 新增 `family_access` 表，保存家长链接和设备会话的凭证哈希、所属学生、签发教师及过期时间。新链接的 `expires_at` 为 `Number.MAX_SAFE_INTEGER`，可反复打开，生成新链接时保留旧链接。旧版限时链接仍按原时间过期。浏览器会话有效期为 90 天，过期后可重新打开有效链接。教师停用、学生归档或删除、班级毕业或签发教师失去班级权限后，相应链接和会话失效。升级时所有学生默认未授权，教师导出的班级备份不包含这些凭证。
+
+Migration 014 adds hashed family links and device sessions with a student, an issuing teacher and an expiration time. New links use `Number.MAX_SAFE_INTEGER` for `expires_at` and remain usable when more links are issued. Legacy links retain their original expiration dates. Browsers can reopen a valid link to start another 90-day session. Revocation, student archival or deletion, class graduation and loss of the issuer’s class access invalidate the affected links and sessions. Existing students start with no family access. Teacher exports exclude these credentials.
+
+`015-student-family-links.json` 新增两张表。`student_family_links` 按授权哈希保存固定家长链接的随机种子。某位教师的授权删除时，关联的种子自动清除，其他教师的授权不受影响。种子应与登录凭证同等保护，不随教师备份导出。`student_family_disabled` 按学生记录停用状态，复制操作不能重新启用。删除学生时自动清除停用记录。迁移保留原有家长链接及会话。
+
+Migration 015 adds two tables. `student_family_links` stores the seed for each stable family link by grant hash. Deleting one teacher’s grant removes its seed and preserves other teachers’ grants. Protect seeds as credentials and exclude them from teacher exports. `student_family_disabled` records disabled access per student. Copying a link cannot reactivate access. Deleting a student removes the corresponding marker. Existing links and sessions survive the migration.
+
 未来新增字段的文件例如 `010-student-note.json`：
 
 ```json

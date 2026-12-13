@@ -5,6 +5,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createClient } from '@libsql/client'
+import schemaVersion from '../lib/server/schema-version.json'
 import { createDatabase } from '../lib/server/db'
 import { ApplicationDatabase } from '../lib/server/database-adapter'
 import { Garden } from '../lib/server/garden'
@@ -166,7 +167,7 @@ it('v8 local migration preserves all rows, defaults to active, and persists arch
   const directory = mkdtempSync(join(tmpdir(), 'archive-migration-')), filename = join(directory, 'test.db')
   let db = createDatabase(filename)
   try {
-    db.exec(`DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; ALTER TABLE students DROP COLUMN archived_at; PRAGMA user_version = 8;
+    db.exec(`DROP TABLE student_family_links; DROP TABLE student_family_disabled; DROP TABLE family_access; DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; ALTER TABLE students DROP COLUMN archived_at; PRAGMA user_version = 8;
       INSERT INTO users (id, username, password, created_at) VALUES ('u', 'migration-fixture', 'unused', 1);
       INSERT INTO classes (id, owner_id, name, created_at) VALUES ('c', 'u', 'Class', 2);
       INSERT INTO students (id, class_id, name, points, created_at) VALUES ('s', 'c', 'Student', 12, 3);
@@ -174,7 +175,7 @@ it('v8 local migration preserves all rows, defaults to active, and persists arch
     `)
     const student = db.prepare('SELECT * FROM students').get(), history = db.prepare('SELECT * FROM evaluations').all()
     db.close(); db = createDatabase(filename)
-    expect(db.pragma('user_version', { simple: true })).toBe(13)
+    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
     expect(db.prepare('SELECT * FROM students').get()).toEqual({ ...student as object, archived_at: null, archive_reason: null, archive_note: null })
     expect(db.prepare('SELECT * FROM evaluations').all()).toEqual(history)
     db.prepare('UPDATE students SET archived_at = 123 WHERE id = ?').run('s')
@@ -189,14 +190,14 @@ it('v9 migration preserves existing archived students and persists their new det
   const directory = mkdtempSync(join(tmpdir(), 'archive-details-migration-')), filename = join(directory, 'test.db')
   let db = createDatabase(filename)
   try {
-    db.exec(`DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; PRAGMA user_version = 9;
+    db.exec(`DROP TABLE student_family_links; DROP TABLE student_family_disabled; DROP TABLE family_access; DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; PRAGMA user_version = 9;
       INSERT INTO users (id, username, password, created_at) VALUES ('u', 'migration-fixture', 'unused', 1);
       INSERT INTO classes (id, owner_id, name, created_at) VALUES ('c', 'u', 'Class', 2);
       INSERT INTO students (id, class_id, name, points, created_at, archived_at) VALUES ('s', 'c', 'Student', 12, 3, 123);
     `)
     const before = db.prepare('SELECT * FROM students').get()
     db.close(); db = createDatabase(filename)
-    expect(db.pragma('user_version', { simple: true })).toBe(13)
+    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
     expect(db.prepare('SELECT * FROM students').get()).toEqual({ ...before as object, archive_reason: null, archive_note: null })
     db.prepare('UPDATE students SET archive_reason = ?, archive_note = ? WHERE id = ?').run('transfer', '搬迁', 's')
     db.close(); db = createDatabase(filename)

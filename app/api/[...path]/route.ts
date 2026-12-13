@@ -3,12 +3,19 @@ import { ZodError } from 'zod'
 import { applicationDatabase } from '@/lib/server/db'
 import { Garden } from '@/lib/server/garden'
 import { DomainError } from '@/lib/server/errors'
+import { familyShareOrigin } from '@/lib/server/family-origin'
+import { FAMILY_DEVICE_LIMIT } from '@/lib/family'
 import { MAX_BACKUP_BYTES } from '@/lib/shop'
 import { exportBackup, restoreBackup } from '@/lib/server/backup'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 const cookieName = 'pet-garden-session'
+const familyCookie = 'pet-bloom-family'
+const familyCookieOptions = () => ({
+  httpOnly: true, sameSite: 'lax' as const, path: '/api/family',
+  secure: Boolean(process.env.VERCEL) || process.env.COOKIE_SECURE === 'true'
+})
 const globalLimits = globalThis as typeof globalThis & { gardenLoginLimits?: Map<string, { count: number; expires: number }>; gardenInviteLimits?: Map<string, { count: number; expires: number }> }
 const limits = globalLimits.gardenLoginLimits ||= new Map()
 const inviteLimits = globalLimits.gardenInviteLimits ||= new Map()
@@ -34,10 +41,45 @@ async function handler(request: NextRequest, context: { params: Promise<{ path: 
     const path = parts.join('/'), method = request.method
     if (!['GET', 'HEAD'].includes(method)) {
       const origin = request.headers.get('origin')
-      const expected = process.env.APP_ORIGIN || new URL(request.url).origin
+      // Next can build request.url with the listener's localhost address even
+      // when the browser reached this server through its Wi-Fi address.
+      const url = new URL(request.url)
+      const host = request.headers.get('host')?.toLowerCase() || url.host
+      const expected = process.env.APP_ORIGIN || `${url.protocol}//${host}`
       if ((origin && origin !== expected) || request.headers.get('sec-fetch-site') === 'cross-site') throw new DomainError('forbidden', 403)
     }
     const garden = new Garden(await applicationDatabase())
+    // The read-only family session never authenticates a teacher, or vice versa.
+    if (path === 'family/view' && method === 'POST') {
+      // A browser that blocks cookies can still read the private link in this tab.
+      const input = await body(request, 1024)
+      if (typeof input?.code !== 'string') throw new DomainError('invalidInput')
+      return NextResponse.json(await garden.familyView(input.code, 'code'), { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (path === 'family') {
+      // A legacy single-session cookie is also a valid list. The first grant is selected.
+      const sessions = [...new Set(request.cookies.get(familyCookie)?.value.split('.') ?? [])]
+        .filter(token => /^[A-Za-z0-9_-]{43}$/.test(token)).slice(0, FAMILY_DEVICE_LIMIT)
+      const headers = { 'Cache-Control': 'private, no-store' }
+      if (method === 'POST' || method === 'PATCH') {
+        const input = await body(request, 1024)
+        if (typeof (method === 'POST' ? input?.code : input?.key) !== 'string') throw new DomainError('invalidInput')
+        const device = method === 'POST'
+          ? await garden.claimFamilyCode(input.code, sessions)
+          : await garden.selectFamilyChild(sessions, input.key)
+        const response = NextResponse.json({ success: true }, { headers })
+        response.cookies.set(familyCookie, device.sessions.join('.'), { ...familyCookieOptions(), expires: new Date(device.expiresAt) })
+        return response
+      }
+      if (method === 'DELETE') {
+        await garden.leaveFamily(sessions)
+        const response = NextResponse.json({ success: true }, { headers })
+        response.cookies.set(familyCookie, '', { ...familyCookieOptions(), maxAge: 0 })
+        return response
+      }
+      if (method !== 'GET') throw new DomainError('notFound', 404)
+      return NextResponse.json(await garden.familyDeviceView(sessions), { headers })
+    }
     const token = request.cookies.get(cookieName)?.value
     if (method === 'POST' && ['auth/login', 'auth/register'].includes(path)) {
       // 同一账号的登录/注册失败限制；不信任任意代理头作为客户端身份
@@ -128,6 +170,13 @@ async function handler(request: NextRequest, context: { params: Promise<{ path: 
       await garden.setGroupMember(actor, parts[1], parts[3], true)
     } else if (method === 'DELETE' && parts[0] === 'groups' && parts[2] === 'members' && parts.length === 4) {
       await garden.setGroupMember(actor, parts[1], parts[3], false)
+    } else if (parts[0] === 'students' && parts[2] === 'family' && parts.length === 3) {
+      if (method === 'POST') {
+        const invitation = await garden.createFamilyCode(actor, parts[1])
+        result = { ...invitation, shareOrigin: familyShareOrigin(request) }
+      } else if (method === 'DELETE') await garden.revokeFamilyAccess(actor, parts[1])
+      else if (method === 'PATCH') await garden.enableFamilyAccess(actor, parts[1])
+      else throw new DomainError('notFound', 404)
     } else if (method === 'POST' && parts[0] === 'students' && ['archive', 'restore'].includes(parts[2]) && parts.length === 3) {
       await garden.setStudentArchived(actor, parts[1], parts[2] === 'archive', parts[2] === 'archive' ? await body(request) : {})
     } else if (method === 'GET' && parts[0] === 'students' && parts[2] === 'history' && parts.length === 3) {

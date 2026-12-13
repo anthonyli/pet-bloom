@@ -35,7 +35,7 @@ async function fixture(statements?: string[]) {
   const migrations = await loadMigrations(migrationDirectory, statements ? 9 : 8)
   const filename = path.join(directory, 'source.db')
   const db = createDatabase(filename)
-  db.exec('DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; ALTER TABLE students DROP COLUMN archived_at; PRAGMA user_version = 8')
+  db.exec('DROP TABLE student_family_links; DROP TABLE student_family_disabled; DROP TABLE family_access; DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; ALTER TABLE students DROP COLUMN archive_reason; ALTER TABLE students DROP COLUMN archive_note; ALTER TABLE students DROP COLUMN archived_at; PRAGMA user_version = 8')
   db.exec(`
     CREATE TABLE _pet_bloom_schema (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, initialized_at INTEGER NOT NULL);
     INSERT INTO _pet_bloom_schema VALUES (1,8,123);
@@ -83,8 +83,30 @@ describe('Turso migrations preserve existing data', () => {
     await migrate(f.client, migrations, f.backup)
     expect((await f.client.execute('SELECT archived_at, archive_reason, archive_note, points FROM students')).rows[0]).toEqual({ archived_at: null, archive_reason: null, archive_note: null, points: 40n })
     expect((await f.client.execute('SELECT graduated_at FROM classes')).rows[0].graduated_at).toBeNull()
+    expect((await f.client.execute('SELECT * FROM family_access')).rows).toEqual([])
+    expect((await f.client.execute('SELECT * FROM student_family_links')).rows).toEqual([])
+    expect((await f.client.execute('SELECT * FROM student_family_disabled')).rows).toEqual([])
     expect((await f.client.execute('SELECT * FROM evaluations')).rows).toEqual(before)
     expect((await inspectState(f.client, migrations)).pending).toEqual([])
+  })
+
+  it('upgrades v14 to v15 without changing existing family links or sessions', async () => {
+    const f = await fixture()
+    const migrations = await loadMigrations(path.join(root, 'migrations/turso'), schemaVersion.current)
+    const through = (version: number) => migrations.filter((item: { version: number }) => item.version <= version)
+    await migrate(f.client, through(14), f.backup)
+    await f.client.execute(`INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at) VALUES
+      ('legacy-code-hash', 'student', 'teacher', 'code', 9007199254740991),
+      ('legacy-session-hash', 'student', 'teacher', 'session', 1999999999999)`)
+    const grants = 'SELECT * FROM family_access ORDER BY token_hash'
+    const before = (await f.client.execute(grants)).rows
+    await f.client.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    const result = await migrate(f.client, through(15), f.backup)
+    expect(result.applied).toEqual([15])
+    expect((await f.client.execute(grants)).rows).toEqual(before)
+    expect((await f.client.execute('SELECT * FROM student_family_links')).rows).toEqual([])
+    expect((await f.client.execute('SELECT * FROM student_family_disabled')).rows).toEqual([])
+    expect((await inspectState(f.client, through(15))).pending).toEqual([])
   })
 
   it('keeps desktop schema version and the committed cloud schema in sync', async () => {

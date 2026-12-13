@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import schemaVersion from '../lib/server/schema-version.json'
 import { createDatabase } from '../lib/server/db'
 import { Garden } from '../lib/server/garden'
 import { exportBackup, restoreBackup } from '../lib/server/backup'
@@ -248,7 +249,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     legacy.db.close()
     const db = createDatabase(legacy.path)
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       await expectBackgroundDefaults(db)
       expect(await db.prepare('SELECT * FROM badges WHERE id = ?').get('original-badge')).toMatchObject({ level: 8, earned_at: 11, pet_id: 'panda' })
       expect(await db.prepare('SELECT * FROM badges WHERE student_id = ? AND generation = 1').all('graduate')).toHaveLength(7)
@@ -292,7 +293,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     legacy.db.close()
     const db = createDatabase(legacy.path)
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       await expectBackgroundDefaults(db)
       expect(await db.prepare('SELECT amount, active, source_event FROM badges WHERE id = ?').get('original-badge')).toMatchObject({ amount: 1, active: 1, source_event: expect.any(String) })
       expect(await db.prepare('SELECT kind FROM growth_events WHERE student_id = ? AND generation = 2 ORDER BY seq').all('graduate')).toEqual([{ kind: 'start' }, { kind: 'evaluation' }])
@@ -312,7 +313,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     legacy.db.close()
     const db = createDatabase(legacy.path)
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       await expectBackgroundDefaults(db)
       expect(await db.prepare('SELECT * FROM students ORDER BY id').all()).toEqual(withFestivalBackground(withBackground(beforeStudents)))
       expect(await db.prepare('SELECT * FROM badges ORDER BY id').all()).toEqual(beforeBadges)
@@ -362,7 +363,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     legacy.db.close()
     const db = createDatabase(legacy.path), garden = new Garden(db)
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       await expectBackgroundDefaults(db)
       expect(await db.prepare(`SELECT ${historicalColumns} FROM redemptions ORDER BY id`).all()).toEqual(originalHistory)
       expect(await db.prepare('SELECT * FROM students ORDER BY id').all()).toEqual(originalStudents)
@@ -436,7 +437,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     const db = createDatabase(legacy.path)
     let after: Record<string, unknown[]>
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       await expectBackgroundDefaults(db)
       for (const table of tables) {
         const rows = await db.prepare(`SELECT * FROM ${table}${table === 'items' ? ' WHERE background_id IS NULL' : ''} ORDER BY rowid`).all()
@@ -449,7 +450,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     } finally { db.close() }
     const reopened = createDatabase(legacy.path)
     try {
-      expect(reopened.pragma('user_version', { simple: true })).toBe(13)
+      expect(reopened.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       for (const table of tables) expect(reopened.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()).toEqual(after![table])
       expect(reopened.prepare("SELECT active, cost FROM items WHERE class_id = 'class' AND background_id = 'garden'").get()).toEqual({ active: 0, cost: 3 })
       expect(reopened.prepare('SELECT COUNT(*) AS n FROM items WHERE background_id IS NOT NULL').get()).toEqual({ n: 4 * 41 })
@@ -481,7 +482,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     legacy.db.close()
     const db = createDatabase(legacy.path)
     try {
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(await db.prepare('SELECT schema_version, COUNT(*) AS n FROM fixture_background_seed_audit GROUP BY schema_version ORDER BY schema_version').all()).toEqual([{ schema_version: 4, n: 4 * 4 }, { schema_version: 5, n: 4 * 28 }, { schema_version: 6, n: 4 * 9 }])
       const seeded = async (version: number) => (await db.prepare('SELECT DISTINCT i.background_id FROM fixture_background_seed_audit a JOIN items i ON i.id = a.item_id WHERE a.schema_version = ? ORDER BY i.background_id').all(version) as { background_id: string }[]).map(row => row.background_id)
       expect(await seeded(4)).toEqual([...versionFiveBackgroundIds].sort())
@@ -506,7 +507,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     const migrated = createDatabase(legacy.path)
     let after: Awaited<ReturnType<typeof databaseRows>>
     try {
-      expect(migrated.pragma('user_version', { simple: true })).toBe(13)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       for (const [table, rows] of Object.entries(before)) if (table !== 'items') expect(migrated.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all()).toEqual(preservedTable(table, rows as unknown[]))
       const all = migrated.prepare('SELECT * FROM items ORDER BY rowid').all() as { id: string; owner_id: string; class_id: string | null; background_id: string | null; cost: number; active: number; stock: number; image: string | null; category: string }[]
       expect(all.filter(row => oldIds.has(row.id))).toEqual(oldItems)
@@ -526,7 +527,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
       expect(migrated.pragma('foreign_key_check')).toEqual([])
     } finally { migrated.close() }
     const reopened = createDatabase(legacy.path)
-    try { expect(await databaseRows(reopened)).toEqual(after!); expect(reopened.pragma('user_version', { simple: true })).toBe(13) } finally { reopened.close() }
+    try { expect(await databaseRows(reopened)).toEqual(after!); expect(reopened.pragma('user_version', { simple: true })).toBe(schemaVersion.current) } finally { reopened.close() }
   })
   it('v6追加节日中途失败全表回滚并保留真实v5版本及原四状态，重试按28+9升级不补回旧缺失', async () => {
     const legacy = await versionFiveFixture(), db = legacy.db
@@ -545,7 +546,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     } finally { check.close() }
     const retried = createDatabase(legacy.path)
     try {
-      expect(retried.pragma('user_version', { simple: true })).toBe(13)
+      expect(retried.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(retried.prepare("SELECT id FROM items WHERE class_id = 'class' AND background_id = 'beach'").all()).toEqual([])
       expect(retried.prepare('SELECT active, cost FROM items WHERE id = ?').get(v5BackgroundItemId('teacher', 'class', 'garden'))).toEqual({ active: 0, cost: 8 })
       const rows = retried.prepare('SELECT background_id FROM items WHERE background_id IS NOT NULL').all() as { background_id: string }[]
@@ -575,7 +576,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     const migrated = createDatabase(legacy.path)
     let after: Awaited<ReturnType<typeof databaseRows>>
     try {
-      expect(migrated.pragma('user_version', { simple: true })).toBe(13)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       for (const [table, rows] of Object.entries(before)) if (table !== 'items') expect(migrated.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all()).toEqual(preservedTable(table, rows as unknown[]))
       const all = migrated.prepare('SELECT * FROM items ORDER BY rowid').all() as { id: string; owner_id: string; class_id: string | null; background_id: string | null; cost: number; active: number; stock: number; image: string | null; image_key: string | null; image_bytes: number; category: string }[]
       expect(all.filter(row => oldIds.has(row.id))).toEqual(oldItems)
@@ -593,7 +594,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
       expect(migrated.pragma('foreign_key_check')).toEqual([])
     } finally { migrated.close() }
     const reopened = createDatabase(legacy.path)
-    try { expect(reopened.pragma('user_version', { simple: true })).toBe(13); expect(await databaseRows(reopened)).toEqual(after!) } finally { reopened.close() }
+    try { expect(reopened.pragma('user_version', { simple: true })).toBe(schemaVersion.current); expect(await databaseRows(reopened)).toEqual(after!) } finally { reopened.close() }
   })
   it.each([5, 6] as const)('真实v%s在v7追加9中途失败时连同前阶段全迁移零写入，重试保留旧缺失和下架', async version => {
     const legacy = version === 5 ? (await versionFiveFixture()) : (await versionSixFixture()), db = legacy.db
@@ -614,7 +615,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     } finally { check.close() }
     const retried = createDatabase(legacy.path)
     try {
-      expect(retried.pragma('user_version', { simple: true })).toBe(13)
+      expect(retried.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(retried.prepare("SELECT id FROM items WHERE class_id = 'class' AND background_id = 'beach'").all()).toEqual([])
       expect(retried.prepare('SELECT active, cost FROM items WHERE id = ?').get(v5BackgroundItemId('teacher', 'class', 'garden'))).toEqual({ active: 0, cost: 8 })
       const rows = retried.prepare('SELECT background_id FROM items WHERE background_id IS NOT NULL').all() as { background_id: string }[]
@@ -636,7 +637,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     const migrated = createDatabase(legacy.path)
     let after: Awaited<ReturnType<typeof databaseRows>>
     try {
-      expect(migrated.pragma('user_version', { simple: true })).toBe(13)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       for (const [table, rows] of Object.entries(before)) expect(migrated.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all()).toEqual(preservedTable(table, rows as unknown[]))
       const columns = migrated.pragma('table_info(students)') as { name: string; type: string; dflt_value: unknown }[]
       expect(columns.filter(column => ['festival_background_id', 'festival_background_expires_at'].includes(column.name))).toMatchObject([{ name: 'festival_background_id', type: 'TEXT', dflt_value: null }, { name: 'festival_background_expires_at', type: 'INTEGER', dflt_value: null }])
@@ -646,7 +647,7 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
     } finally { migrated.close() }
     const reopened = createDatabase(legacy.path)
     try {
-      expect(reopened.pragma('user_version', { simple: true })).toBe(13)
+      expect(reopened.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(await databaseRows(reopened)).toEqual(after!)
     } finally { reopened.close() }
   })
@@ -676,12 +677,91 @@ describe('SQLite v1/v2/v3/v4/v5/v6/v7到v11真实迁移', () => {
       expect((await second.snapshot(owner, classId)).students[0]).toMatchObject({ background_id: null, spent_badges: 1, owned_background_ids: ['garden'] })
     } finally { second?.db.close(); first.db.close() }
   })
+  it('v14 升级保留原家长授权，按授权清理链接种子，按学生保留停用状态', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'garden-family-migration-'))
+    directories.push(directory)
+    const filename = join(directory, 'v14.db')
+    let db = createDatabase(filename)
+    try {
+      db.exec(`
+        DROP TABLE student_family_links;
+        DROP TABLE student_family_disabled;
+        INSERT INTO users (id, username, password, created_at) VALUES ('teacher', 'legacy-family', 'unused', 1);
+        INSERT INTO classes (id, owner_id, name, created_at) VALUES ('class', 'teacher', '旧班级', 2);
+        INSERT INTO students (id, class_id, name, created_at) VALUES ('child', 'class', '学生', 3);
+        INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at) VALUES
+          ('legacy-code-hash', 'child', 'teacher', 'code', 9007199254740991),
+          ('legacy-session-hash', 'child', 'teacher', 'session', 1999999999999);
+        PRAGMA user_version = 14;
+      `)
+      const grants = db.prepare('SELECT * FROM family_access ORDER BY token_hash').all()
+      db.close()
+      db = createDatabase(filename)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
+      expect(db.prepare('SELECT * FROM family_access ORDER BY token_hash').all()).toEqual(grants)
+      expect(db.prepare('SELECT * FROM student_family_links').all()).toEqual([])
+      expect(db.prepare('SELECT * FROM student_family_disabled').all()).toEqual([])
+      db.exec(`
+        INSERT INTO users (id, username, password, created_at) VALUES ('colleague', 'second-teacher', 'unused', 4);
+        INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at) VALUES
+          ('first-hash', 'child', 'teacher', 'code', 9007199254740991),
+          ('second-hash', 'child', 'colleague', 'code', 9007199254740991);
+      `)
+      const insert = db.prepare('INSERT INTO student_family_links (token_hash, seed) VALUES (?, ?)')
+      expect(() => insert.run('first-hash', null)).toThrow(/NOT NULL/)
+      expect(() => insert.run('missing', 'unused')).toThrow(/FOREIGN KEY/)
+      insert.run('first-hash', 'first-seed')
+      insert.run('second-hash', 'second-seed')
+      expect(() => insert.run('first-hash', 'duplicate')).toThrow(/UNIQUE/)
+      db.prepare('DELETE FROM family_access WHERE token_hash = ?').run('first-hash')
+      expect(db.prepare('SELECT * FROM student_family_links').all()).toEqual([{ token_hash: 'second-hash', seed: 'second-seed' }])
+      db.prepare('DELETE FROM family_access WHERE student_id = ?').run('child')
+      expect(db.prepare('SELECT * FROM student_family_links').all()).toEqual([])
+      db.prepare('INSERT INTO student_family_disabled (student_id) VALUES (?)').run('child')
+      db.close()
+      db = createDatabase(filename)
+      expect(db.prepare('SELECT * FROM student_family_disabled').all()).toEqual([{ student_id: 'child' }])
+      db.prepare('DELETE FROM students WHERE id = ?').run('child')
+      expect(db.prepare('SELECT * FROM student_family_disabled').all()).toEqual([])
+      expect(db.prepare('SELECT * FROM family_access').all()).toEqual([])
+      expect(db.pragma('foreign_key_check')).toEqual([])
+    } finally { db.close() }
+  })
+  it('本地 v15 空表草案补齐两张正式表，保留用户与家长授权，重开幂等', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'garden-family-draft-'))
+    directories.push(directory)
+    const filename = join(directory, 'v15-draft.db')
+    let db = createDatabase(filename)
+    try {
+      db.exec(`
+        INSERT INTO users (id, username, password, created_at) VALUES ('teacher', 'draft-family', 'unused', 1);
+        INSERT INTO classes (id, owner_id, name, created_at) VALUES ('class', 'teacher', '测试班', 2);
+        INSERT INTO students (id, class_id, name, created_at) VALUES ('child', 'class', '学生', 3);
+        INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at) VALUES ('draft-hash', 'child', 'teacher', 'code', 9007199254740991);
+      `)
+      const schema = () => db.prepare("SELECT sql FROM sqlite_master WHERE name IN ('student_family_links', 'student_family_disabled') ORDER BY name").all()
+      const expected = schema(), rows = await databaseRows(db)
+      db.exec(`
+        DROP TABLE student_family_links;
+        DROP TABLE student_family_disabled;
+        CREATE TABLE student_family_links (student_id TEXT NOT NULL PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE, seed TEXT);
+        PRAGMA user_version = 15;
+      `)
+      for (let i = 0; i < 2; i++) {
+        db.close()
+        db = createDatabase(filename)
+        expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
+        expect(schema()).toEqual(expected)
+        expect(await databaseRows(db)).toEqual(rows)
+      }
+    } finally { db.close() }
+  })
   it('不会把更高版本的数据库降级', () => {
     const legacy = legacyDatabase()
-    legacy.db.pragma('user_version = 14')
+    legacy.db.pragma('user_version = ' + (schemaVersion.current + 1))
     legacy.db.close()
     expect(() => createDatabase(legacy.path)).toThrow('数据库版本高于当前应用版本')
     const check = new Database(legacy.path)
-    try { expect(check.pragma('user_version', { simple: true })).toBe(14) } finally { check.close() }
+    try { expect(check.pragma('user_version', { simple: true })).toBe(schemaVersion.current + 1) } finally { check.close() }
   })
 })

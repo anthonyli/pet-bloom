@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { GET, POST, PATCH } from '../app/api/[...path]/route'
 import { activeClasses, selectWorkspaceClass } from '../lib/class-access'
+import schemaVersion from '../lib/server/schema-version.json'
 import { createDatabase, database } from '../lib/server/db'
 import { Garden } from '../lib/server/garden'
 import { DomainError } from '../lib/server/errors'
@@ -138,7 +139,7 @@ describe('班级毕业', () => {
         INSERT INTO classes (id, owner_id, name, created_at) VALUES ('class', 'teacher', '历史班', 2);
         INSERT INTO students (id, class_id, name, points, created_at) VALUES ('student', 'class', '历史学生', 8, 3);
         INSERT INTO evaluations (id, batch_id, student_id, points, reason, category, generation, created_at) VALUES ('score', 'batch', 'student', 8, '{}', 'other', 0, 4);
-        DROP TABLE class_group_members; DROP TABLE class_groups;
+        DROP TABLE student_family_links; DROP TABLE student_family_disabled; DROP TABLE family_access; DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups;
         ALTER TABLE classes DROP COLUMN graduated_at;
         PRAGMA user_version = 10;
       `)
@@ -147,7 +148,7 @@ describe('班级毕业', () => {
       const history = db.prepare('SELECT * FROM evaluations').all()
       db.close()
       db = createDatabase(filename)
-      expect(db.pragma('user_version', { simple: true })).toBe(13)
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(db.prepare('SELECT * FROM classes').get()).toEqual({ ...classroom as object, graduated_at: null })
       expect(db.prepare('SELECT * FROM students').get()).toEqual(student)
       expect(db.prepare('SELECT * FROM evaluations').all()).toEqual(history)

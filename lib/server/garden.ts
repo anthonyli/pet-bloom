@@ -1,5 +1,5 @@
 import type { Statement } from './database-adapter'
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { adaptDatabase, type ApplicationDatabase } from './database-adapter'
 import { z } from 'zod'
@@ -8,6 +8,8 @@ import petsData from '../data/pets.json'
 import rulesData from '../data/rules.json'
 import type { User, Student, Classroom, ClassGroup, Rule, Evaluation, ShopItem, Redemption, Snapshot, Badge, TeachingRole, ClassTeachers, InvitationPreview, StudentHistory, StudentHistoryEntry } from '../types'
 import { defaultGroupName, MAX_GROUPS_PER_CLASS } from '../class-groups'
+import { familyCode, FAMILY_DEVICE_LIMIT, FAMILY_RECORD_LIMIT, FAMILY_SESSION_TTL_MS, type FamilyChild, type FamilyView } from '../family'
+import { petImage } from '../i18n'
 import { growthLevel, growthProgress, replayEvents, type GrowthEvent, type GrowthEvaluation } from '../growth'
 import { defaultGardenSettings, gardenSettingsSchema, type GardenSettings, type SettingsVersion } from '../garden-settings'
 import { petStatus } from '../pet-status'
@@ -35,6 +37,10 @@ const studentDetailsSchema = z.object({ name: text, studentNo: z.string().trim()
 const groupMemberSelectionSchema = z.object({ studentId: text, groupId: text.nullable() })
 const groupMembersSchema = z.array(groupMemberSelectionSchema).refine(members => new Set(members.map(member => member.studentId)).size === members.length)
 type GroupMemberSelection = z.infer<typeof groupMemberSelectionSchema>
+type FamilyStudent = Pick<Student,
+  'id' | 'class_id' | 'pet_id' | 'pet_exp' | 'points' | 'background_id' | 'festival_background_id' | 'festival_background_expires_at'
+> & { owner_id: string; created_by: string; member: string | null; name: string; class_name: string; token_hash: string; expires_at: number }
+type FamilyGrant = { student: FamilyStudent; token: string }
 const assignGroupMemberSql = 'INSERT INTO class_group_members (group_id, student_id) VALUES (?, ?) ON CONFLICT(student_id) DO UPDATE SET group_id = excluded.group_id'
 const removeGroupMemberSql = 'DELETE FROM class_group_members WHERE group_id = ? AND student_id = ?'
 const localized = z.object({ zh: text, en: text })
@@ -44,8 +50,36 @@ const itemSchema = z.object({ name: localized, description: z.object({ zh: z.str
 export const level = growthLevel
 export const progress = growthProgress
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+// A picker key identifies an entry within this browser, never a bearer credential.
+const familyChoice = (token: string) => hash(`family-choice:${token}`).slice(0, 32)
 const now = () => Date.now()
 const uuid = () => randomUUID()
+
+// Keep recoverable secrets out of student rows, snapshots and class exports. Each
+// teacher has a separate grant so removing one never invalidates another's link.
+function shareCode(seed: string, studentId: string, actor: string) {
+  return createHmac('sha256', Buffer.from(seed, 'hex')).update(`family:v1:${studentId}:${actor}`).digest('hex').slice(0, 32)
+}
+function newFamilyLink(studentId: string, actor: string) {
+  const seed = randomBytes(32).toString('hex')
+  const code = shareCode(seed, studentId, actor)
+  return { studentId, actor, seed, code, tokenHash: hash(code) }
+}
+function familyLinkInserts(links: ReturnType<typeof newFamilyLink>[]): Statement[] {
+  const statements: Statement[] = []
+  // Batch the extra rows for large roster imports within SQLite's parameter limit.
+  for (let start = 0; start < links.length; start += 100) {
+    const rows = links.slice(start, start + 100)
+    statements.push({
+      sql: `INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at) VALUES ${rows.map(() => "(?, ?, ?, 'code', ?)").join(', ')}`,
+      args: rows.flatMap(row => [row.tokenHash, row.studentId, row.actor, Number.MAX_SAFE_INTEGER])
+    }, {
+      sql: `INSERT INTO student_family_links (token_hash, seed) VALUES ${rows.map(() => '(?, ?)').join(', ')}`,
+      args: rows.flatMap(row => [row.tokenHash, row.seed])
+    })
+  }
+  return statements
+}
 
 export class Garden {
   public db: ApplicationDatabase
@@ -260,10 +294,169 @@ export class Garden {
         // A lost response may trigger a retry: preserve the first archive and its details.
         await this.db.prepare('UPDATE students SET archived_at = ?, archive_reason = ?, archive_note = ? WHERE id = ? AND archived_at IS NULL')
           .run(now(), details.reason ?? null, details.note || null, id)
+        await this.db.prepare('DELETE FROM family_access WHERE student_id = ?').run(id)
       } else {
         await this.db.prepare('UPDATE students SET archived_at = NULL, archive_reason = NULL, archive_note = NULL WHERE id = ?').run(id)
       }
     }).immediate()
+  }
+  async createFamilyCode(actor: string, studentId: string) {
+    return this.resolveFamilyLink(actor, studentId, 'copy')
+  }
+  async enableFamilyAccess(actor: string, studentId: string) {
+    await this.resolveFamilyLink(actor, studentId, 'enable')
+  }
+  private async resolveFamilyLink(actor: string, studentId: string, action: 'copy' | 'enable') {
+    return await this.db.transaction(async () => {
+      const student = await this.activeStudent(actor, studentId)
+      const access = await this.db.prepare(`
+        SELECT EXISTS (SELECT 1 FROM student_family_disabled WHERE student_id = ?) AS disabled,
+          (SELECT l.seed FROM family_access a JOIN student_family_links l ON l.token_hash = a.token_hash
+           WHERE a.student_id = ? AND a.created_by = ? AND a.kind = 'code' AND a.expires_at = ?) AS seed
+        FROM classes WHERE id = ? AND graduated_at IS NULL
+      `).get(studentId, studentId, actor, Number.MAX_SAFE_INTEGER, student.class_id) as { disabled: number; seed: string | null } | undefined
+      if (!access) throw new DomainError('forbidden', 403)
+      if (access.disabled) {
+        if (action === 'copy') throw new DomainError('familyAccessDisabled', 409)
+        // Discard any grants written by an older server while access was off.
+        await this.db.prepare('DELETE FROM family_access WHERE student_id = ?').run(studentId)
+        await this.db.prepare('DELETE FROM student_family_disabled WHERE student_id = ?').run(studentId)
+      }
+      await this.db.prepare("DELETE FROM family_access WHERE kind = 'session' AND expires_at <= ?").run(now())
+      if (!access.disabled && access.seed) return { code: shareCode(access.seed, studentId, actor) }
+      // Legacy grants have no recoverable seed. Keep their links and deadlines intact.
+      const link = newFamilyLink(studentId, actor)
+      await this.db.batch(familyLinkInserts([link]))
+      return { code: link.code }
+    }).immediate()
+  }
+  async revokeFamilyAccess(actor: string, studentId: string) {
+    await this.db.transaction(async () => {
+      await this.student(actor, studentId)
+      await this.db.prepare('INSERT OR IGNORE INTO student_family_disabled (student_id) VALUES (?)').run(studentId)
+      await this.db.prepare('DELETE FROM family_access WHERE student_id = ?').run(studentId)
+    }).immediate()
+  }
+  private async removeIssuedFamilyAccess(classId: string, issuer: string) {
+    await this.db.prepare('DELETE FROM family_access WHERE created_by = ? AND student_id IN (SELECT id FROM students WHERE class_id = ?)').run(issuer, classId)
+  }
+  private async withFamilyAccess<T>(tokens: string[], kind: 'code' | 'session', action: (grants: FamilyGrant[], timestamp: number) => Promise<T>, readOnly = false): Promise<T> {
+    if (!tokens.length) throw new DomainError('unauthorized', 401)
+    const authorize = async () => {
+      const timestamp = now()
+      const rows = await this.db.prepare(`
+        SELECT s.id, s.name, s.class_id, c.name AS class_name, c.owner_id, a.created_by, a.token_hash, a.expires_at,
+               m.user_id AS member, s.pet_id, s.pet_exp, s.points, s.background_id, s.festival_background_id, s.festival_background_expires_at
+        FROM family_access a JOIN students s ON s.id = a.student_id JOIN classes c ON c.id = s.class_id
+        LEFT JOIN class_members m ON m.class_id = s.class_id AND m.user_id = a.created_by
+        WHERE a.token_hash IN (${tokens.map(() => '?').join(',')}) AND a.kind = ? AND a.expires_at > ?
+          AND s.archived_at IS NULL AND c.graduated_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM student_family_disabled WHERE student_id = s.id)
+      `).all(...tokens.map(hash), kind, timestamp) as FamilyStudent[]
+      const revoked = new Set(rows.filter(row => !row.member && !isGlobalAdmin(row.created_by)).map(row => row.created_by))
+      const byHash = new Map(rows.map(row => [row.token_hash, row]))
+      const grants: FamilyGrant[] = []
+      for (const token of tokens) {
+        const student = byHash.get(hash(token))
+        if (student && (student.member || !revoked.has(student.created_by)) && !grants.some(g => g.student.id === student.id)) {
+          grants.push({ token, student })
+        }
+      }
+      return { revoked, data: grants.length ? await action(grants, timestamp) : undefined }
+    }
+    // Claims recheck the link in the write. Session reads share one consistent snapshot.
+    const result = readOnly ? await this.db.transaction(authorize).deferred() : await authorize()
+    for (const issuer of result.revoked) {
+      // Configuration changes have no membership event. Purge after closing the read transaction.
+      await this.db.prepare(`
+        DELETE FROM family_access WHERE created_by = ? AND NOT EXISTS (
+          SELECT 1 FROM students s JOIN class_members m ON m.class_id = s.class_id
+          WHERE s.id = family_access.student_id AND m.user_id = family_access.created_by
+        )
+      `).run(issuer)
+    }
+    if (result.data === undefined) throw new DomainError('unauthorized', 401)
+    return result.data
+  }
+  async claimFamilyCode(code: string, sessions: string[] = []) {
+    const normalized = familyCode(code)
+    if (!normalized) throw new DomainError('unauthorized', 401)
+    return this.withFamilyAccess([normalized], 'code', async ([{ student }], timestamp) => {
+      const rows = sessions.length ? await this.db.prepare(`
+        SELECT token_hash, student_id, created_by, expires_at FROM family_access
+        WHERE token_hash IN (${sessions.map(() => '?').join(',')}) AND kind = 'session' AND expires_at > ?
+      `).all(...sessions.map(hash), timestamp) as { token_hash: string; student_id: string; created_by: string; expires_at: number }[] : []
+      const current = rows.find(row => row.student_id === student.id)
+      const siblings = sessions.filter(token => rows.some(row => row.token_hash === hash(token) && row.student_id !== student.id))
+      const device = (token: string, expiresAt: number) => ({
+        token, sessions: [token, ...siblings].slice(0, FAMILY_DEVICE_LIMIT),
+        expiresAt: Math.max(expiresAt, ...rows.map(row => row.expires_at))
+      })
+      if (current?.created_by === student.created_by) {
+        return device(sessions.find(token => hash(token) === current.token_hash)!, current.expires_at)
+      }
+      // A new teacher's grant replaces only this child's session. Other children keep their deadlines.
+      const token = randomBytes(32).toString('base64url'), expiresAt = timestamp + FAMILY_SESSION_TTL_MS
+      const activeLink = "SELECT student_id, created_by FROM family_access WHERE token_hash = ? AND kind = 'code' AND expires_at > ?"
+      const { changes } = current
+        ? await this.db.prepare(`
+            UPDATE family_access SET token_hash = ?, student_id = ?, created_by = ?, expires_at = ?
+            WHERE token_hash = ? AND kind = 'session' AND EXISTS (${activeLink})
+          `).run(hash(token), student.id, student.created_by, expiresAt, current.token_hash, hash(normalized), timestamp)
+        : await this.db.prepare(`
+            INSERT INTO family_access (token_hash, student_id, created_by, kind, expires_at)
+            SELECT ?, student_id, created_by, 'session', ? FROM (${activeLink})
+          `).run(hash(token), expiresAt, hash(normalized), timestamp)
+      if (!changes) throw new DomainError('unauthorized', 401)
+      return device(token, expiresAt)
+    })
+  }
+  async selectFamilyChild(sessions: string[], key: string) {
+    return this.withFamilyAccess(sessions, 'session', async grants => {
+      const selected = grants.find(grant => familyChoice(grant.token) === key)
+      if (!selected) throw new DomainError('unauthorized', 401)
+      return {
+        sessions: [selected, ...grants.filter(grant => grant !== selected)].map(grant => grant.token),
+        expiresAt: Math.max(...grants.map(grant => grant.student.expires_at))
+      }
+    })
+  }
+  async familyDeviceView(sessions: string[]): Promise<FamilyView | { children: FamilyChild[] }> {
+    return this.withFamilyAccess(sessions, 'session', async (grants, timestamp) => {
+      const children = grants.map(({ student, token }) => ({
+        key: familyChoice(token), name: student.name, className: student.class_name
+      }))
+      // If the selected grant ended, do not silently show another child's scores in its place.
+      if (grants[0].token !== sessions[0]) return { children }
+      const view = await this.readFamilyPet(grants[0].student, timestamp)
+      return children.length > 1 ? { ...view, children } : view
+    }, true)
+  }
+  async familyView(token: string, kind: 'session' | 'code' = 'session'): Promise<FamilyView> {
+    return this.withFamilyAccess([token], kind, ([{ student }], timestamp) => this.readFamilyPet(student, timestamp), true)
+  }
+  private async readFamilyPet(student: FamilyStudent, timestamp: number): Promise<FamilyView> {
+    const { value } = await this.latestSettings(student.owner_id, student.class_id)
+    const level = growthLevel(student.pet_exp, value.growth)
+    const { form } = petStatus(student.pet_id, student.points, student.pet_exp, 0, value, timestamp)
+    const festivalActive = student.festival_background_id && (student.festival_background_expires_at ?? 0) > timestamp &&
+      getFestivalBackgrounds(timestamp, value.hunger.timeZone).backgrounds.some(offer => offer.background_id === student.festival_background_id)
+    const rows = await this.db.prepare(`
+      SELECT id, points, reason, created_at, undone FROM evaluations
+      WHERE student_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `).all(student.id, FAMILY_RECORD_LIMIT) as (Pick<Evaluation, 'id' | 'points' | 'created_at' | 'undone'> & { reason: string })[]
+    return {
+      petId: student.pet_id, level, points: student.points, sick: form === 'sick',
+      image: petImage(form === 'egg' ? null : student.pet_id, level),
+      backgroundId: festivalActive ? student.festival_background_id : student.background_id,
+      records: rows.map(row => {
+        const { zh, en } = JSON.parse(row.reason)
+        return { id: row.id, points: row.points, reason: { zh, en }, createdAt: row.created_at, undone: Boolean(row.undone) }
+      })
+    }
+  }
+  async leaveFamily(sessions: string[]) {
+    if (sessions.length) await this.db.prepare(`DELETE FROM family_access WHERE kind = 'session' AND token_hash IN (${sessions.map(() => '?').join(',')})`).run(...sessions.map(hash))
   }
   async studentHistory(actor: string, id: string, offset = 0): Promise<StudentHistory> {
     z.number().int().safe().nonnegative().parse(offset)
@@ -308,6 +501,7 @@ export class Garden {
     return await this.db.transaction(async () => {
       await this.classroom(actor, id, true)
       await this.db.prepare('UPDATE classes SET graduated_at = ? WHERE id = ? AND graduated_at IS NULL').run(now(), id)
+      await this.db.prepare('DELETE FROM family_access WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)').run(id)
       const row = await this.db.prepare('SELECT graduated_at FROM classes WHERE id = ?').get(id) as { graduated_at: number }
       return { id, graduated_at: row.graduated_at }
     }).immediate()
@@ -342,6 +536,7 @@ export class Garden {
   async joinClass(actor: string, input: unknown) {
     return await this.db.transaction(async () => {
       const invitation = await this.previewInvitation(actor, input)
+      if (!invitation.already_member && !isGlobalAdmin(actor)) await this.removeIssuedFamilyAccess(invitation.id, actor)
       await this.db.prepare('INSERT OR IGNORE INTO class_members (class_id, user_id, joined_at) VALUES (?, ?, ?)').run(invitation.id, actor, now())
       return { id: invitation.id }
     }).immediate()
@@ -351,6 +546,7 @@ export class Garden {
       const classroom = await this.classroom(actor, classId, true)
       if (classroom.owner_id === userId) throw new DomainError('cannotRemoveOwner', 409)
       if (!(await this.db.prepare('DELETE FROM class_members WHERE class_id = ? AND user_id = ?').run(classId, userId)).changes) throw new DomainError('memberNotFound', 404)
+      await this.removeIssuedFamilyAccess(classId, userId)
       await this.db.prepare('DELETE FROM class_invites WHERE class_id = ?').run(classId)
     }).immediate()
   }
@@ -359,6 +555,7 @@ export class Garden {
       const classroom = await this.classroom(actor, classId)
       if (classroom.role === 'owner') throw new DomainError('transferRequired', 409)
       await this.db.prepare('DELETE FROM class_members WHERE class_id = ? AND user_id = ?').run(classId, actor)
+      await this.removeIssuedFamilyAccess(classId, actor)
     }).immediate()
   }
   async transferClass(actor: string, classId: string, input: unknown) {
@@ -400,6 +597,7 @@ export class Garden {
         sql: 'INSERT INTO students (id, class_id, name, student_no, created_at) VALUES (?, ?, ?, ?, ?)',
         args: [ids[index], classId, student.name, student.studentNo, now()]
       }))
+      statements.push(...familyLinkInserts(ids.map(id => newFamilyLink(id, actor))))
       if (groupId) for (const id of ids) statements.push({ sql: assignGroupMemberSql, args: [groupId, id] })
       if (importId && hash) statements.push({
         sql: 'INSERT INTO student_imports (class_id, actor_id, import_id, payload_hash, student_ids) VALUES (?, ?, ?, ?, ?)',
@@ -726,13 +924,14 @@ export class Garden {
       // A pet is fed at adoption and at each positive, unrevoked evaluation in that generation.
       const studentRows = selected ? await this.db.prepare(`
         SELECT s.*,
+          EXISTS (SELECT 1 FROM student_family_disabled WHERE student_id = s.id) AS family_disabled,
           (SELECT COALESCE(SUM(amount), 0) FROM badges WHERE student_id = s.id AND active = 1) AS badge_count,
           CASE WHEN s.pet_id IS NULL THEN 0 ELSE MAX(
             COALESCE((SELECT created_at FROM growth_events WHERE student_id = s.id AND generation = s.generation AND kind = 'start' ORDER BY seq LIMIT 1), 0),
             COALESCE((SELECT MAX(created_at) FROM evaluations WHERE student_id = s.id AND generation = s.generation AND points > 0 AND undone = 0), 0)
           ) END AS last_fed_at
         FROM students s WHERE s.class_id = ? ORDER BY s.created_at, s.id
-      `).all(selected) as (Student & { last_fed_at: number })[] : []
+      `).all(selected) as (Student & { last_fed_at: number; family_disabled: number })[] : []
       const groups = selected ? await this.db.prepare('SELECT id, class_id, name, created_at FROM class_groups WHERE class_id = ? ORDER BY created_at, rowid').all(selected) as ClassGroup[] : []
       const memberships = selected ? await this.db.prepare('SELECT m.student_id, m.group_id FROM class_group_members m JOIN class_groups g ON g.id = m.group_id WHERE g.class_id = ?').all(selected) as { student_id: string; group_id: string }[] : []
       const groupByStudent = new Map(memberships.map(row => [row.student_id, row.group_id]))
@@ -743,7 +942,8 @@ export class Garden {
         backgrounds.push(row.background_id)
         owned.set(row.student_id, backgrounds)
       }
-      const students = studentRows.map(({ last_fed_at, ...student }) => {
+      const students = studentRows.map(({ last_fed_at, family_disabled, ...student }) => {
+        student.family_access_disabled = Boolean(family_disabled)
         student.group_id = groupByStudent.get(student.id) ?? null
         student.owned_background_ids = owned.get(student.id) || []
         const expiresAt = student.festival_background_id ? offers.get(student.festival_background_id) : undefined

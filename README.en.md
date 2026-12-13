@@ -20,6 +20,18 @@ Actual product screens from local demo classes. All names and scores are sample 
 
 ## Features
 
+### Family view
+
+On a web deployment reachable from the phone, each new or imported student gets a family link automatically. Choose **Copy family link** in the individual scoring dialog or in **More actions → Edit student → Family access**. Both places copy the same link for that teacher. Share it privately with the student's family and avoid mentioning other children in evaluation reasons.
+
+Open the private link once, then return to `/en/family` in the same browser. Tap **Add to Home Screen** at the top right for instructions for iPhone or Android. This read-only view shows the pet, its active background and the last 30 point changes with replay. The visible page checks for updates every eight seconds and on return. No third-party account or background notifications are involved.
+
+For multiple children, open each private link in the same browser or paste it under **More options → Add child**. **Switch child** lists only the children authorized on this device, by name and class. If the current child’s access ends, select another child to continue. **Disconnect this device** signs out every child on this device and leaves other devices connected.
+
+Anyone with a valid link can open it repeatedly on multiple devices. Each browser remembers access for 90 days. After that, reopen the original link. Under **Edit student**, use **Revoke access** to end access on all devices and permanently disable all links for that student. After restoring access, copy a new link. Archiving or deleting the student or graduating the class ends access. Each teacher has a separate link, so when a teacher leaves or is removed, their grants end too. This feature is unavailable in the local desktop app.
+
+### Classroom features
+
 - **Growing companions**: 50 pets with eight growth stages, adoption, collectible badges and background customization.
 - **Everyday feedback**: Built-in rules, custom bonuses and deductions, batch evaluations, an honor roll and reversible scoring history.
 - **Shared classes**: Invite teachers to the same class and share students, points and records while preserving each teacher's attribution. Pages refresh every minute and when focus returns.

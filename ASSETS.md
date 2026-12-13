@@ -14,6 +14,8 @@
 
 | 资源与路径 | 已知来源 | 记录与许可状态 |
 | --- | --- | --- |
+| 家长页主屏幕图标 `public/family/icon-*.png` | 已有 `desktop/icon.svg` | 通过桌面构建的 PNG 等比导出为 192 和 512 像素 |
+| 浏览器标签页图标 `app/favicon.ico` | 已有 `desktop/icon.svg` | 导出 16、32、48 和 64 像素版本并封装为 ICO |
 | 基础宠物图：`public/pets/` 中除下述生肖外的 47 种、376 张阶段图 | 网上收集／第三方导入，未由本项目生成或重绘 | [文件清单](public/pets/image-manifest.csv)；逐项作者、原始网址和授权证明尚不完整，使用前需核实 |
 | 宠物蛋：`public/pets/egg.webp` | 第三方导入 | [来源说明](public/pets/SOURCES.md)；使用及再分发许可待核实 |
 | `public/pets/zodiac-rat/`、`zodiac-ox/`、`zodiac-snake/`，共 24 张成长图 | Codex 原生图片工具生成，部分参考既有宠物图；后续裁切与透明底处理 | [生成与导出记录](public/pets/zodiac-generation-manifest.json)；保留 AI 来源说明，核对参考素材权利与工具条款 |
@@ -45,6 +47,8 @@ The repository includes both artwork collected online / imported from third part
 
 | Assets | Known origin | Records and status |
 | --- | --- | --- |
+| Family home-screen icons in `public/family/icon-*.png` | Existing `desktop/icon.svg` | Exported at 192 and 512 pixels from the desktop build icon |
+| Browser tab icon in `app/favicon.ico` | Existing `desktop/icon.svg` | Packaged 16, 32, 48 and 64 pixel exports as an ICO file |
 | 376 base growth images for 47 pets in `public/pets/`, excluding the zodiac additions below | Collected online / imported from third parties; not generated or redrawn by this project | [File manifest](public/pets/image-manifest.csv); complete per-asset authors, original URLs and permission evidence are not yet recorded |
 | `public/pets/egg.webp` | Imported third-party placeholder | [Provenance notes](public/pets/SOURCES.md); usage and redistribution permissions require verification |
 | 24 growth images in `public/pets/zodiac-rat/`, `zodiac-ox/` and `zodiac-snake/` | Generated with Codex's native image tool, partly referencing existing pet artwork; subsequently cropped and processed for transparency | [Generation and export manifest](public/pets/zodiac-generation-manifest.json); retain AI provenance and verify reference rights and tool terms |

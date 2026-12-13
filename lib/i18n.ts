@@ -39,6 +39,7 @@ const errors: Record<string, [string, string]> = {
   invalidInput: ['请检查输入内容后重试。', 'Please check your input and try again.'],
   notFound: ['找不到该数据，或你没有访问权限，请刷新后重试。', 'This item is unavailable. Please refresh and try again.'],
   studentArchived: ['该学生已归档。请在“归档”中恢复后再操作。', 'This student is archived. Restore them from Archive before continuing.'],
+  familyAccessDisabled: ['家长链接已停用，可在编辑学生时重新启用。', 'Family access is off. Edit the student to turn it back on.'],
   groupNameTaken: ['这个班级里已经有同名小组，请换一个名称。', 'This class already has a group with that name. Choose another name.'],
   groupNameChanged: ['小组名称已更新，请重新加载后编辑。', 'The group name has changed. Reload before editing.'],
   groupMembersChanged: ['小组成员已更新，请刷新班级后重新选择。', 'Group membership has changed. Refresh the class and select the students again.'],

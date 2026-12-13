@@ -52,6 +52,180 @@ afterEach(() => {
   delete process.env.DATABASE_PATH
 })
 describe('真实 Route Handler 请求契约', () => {
+  it('家长链接可跨浏览器打开，家长和教师会话互相隔离，授权不能跨站更改', async () => {
+    const studentId = await scoringStudent()
+    const route = `students/${studentId}/family`
+    expect((await request(route, 'POST', {}, otherCookie)).status).toBe(404)
+    const invitation = await request(route, 'POST', {})
+    expect(invitation.headers.get('cache-control')).toContain('no-store')
+    const { code } = await invitation.json()
+    const direct = await request('family/view', 'POST', { code }, '')
+    expect(direct.headers.get('cache-control')).toBe('private, no-store')
+    expect(direct.headers.get('set-cookie')).toBeNull()
+    expect(await direct.json()).toMatchObject({ petId: 'panda' })
+    expect((await request('family', 'GET')).status).toBe(401)
+    expect((await request('family', 'POST', { code }, '', 'https://unrelated.invalid')).status).toBe(403)
+    expect((await request('family', 'POST', { code: 123 }, '')).status).toBe(400)
+    expect((await request('family', 'POST', { code: '1'.repeat(1100) }, '')).status).toBe(413)
+    const claim = await request('family', 'POST', { code }, '')
+    expect(await claim.json()).toEqual({ success: true })
+    const header = claim.headers.get('set-cookie')!
+    expect(header).toMatch(/^pet-bloom-family=/)
+    expect(header).toContain('Path=/api/family')
+    expect(header).toContain('HttpOnly')
+    expect(header.toLowerCase()).toContain('samesite=lax')
+    const device = header.split(';')[0]
+    const again = await request('family', 'POST', { code }, device)
+    expect(again.headers.get('set-cookie')!.split(';')[0]).toBe(device)
+    const second = await request('family', 'POST', { code }, '')
+    const secondDevice = second.headers.get('set-cookie')!.split(';')[0]
+    expect(secondDevice).not.toBe(device)
+    const page = await request('family?studentId=another', 'GET', undefined, device)
+    expect(page.headers.get('cache-control')).toBe('private, no-store')
+    expect(await page.json()).toEqual({ petId: 'panda', backgroundId: null, image: '/pets/panda/lv1.webp', points: 0, level: 1, sick: false, records: [] })
+    expect((await request('state', 'GET', undefined, device)).status).toBe(401)
+    expect((await request(route, 'POST', {}, device)).status).toBe(401)
+    expect((await request('evaluations', 'POST', { studentIds: [studentId], custom: { points: 2 } }, device)).status).toBe(401)
+    expect((await request('family', 'DELETE', undefined, device, 'https://unrelated.invalid')).status).toBe(403)
+    expect((await request('family', 'GET', undefined, device)).status).toBe(200)
+    const leave = await request('family', 'DELETE', undefined, device)
+    expect(leave.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect((await request('family', 'GET', undefined, device)).status).toBe(401)
+    expect((await request('family', 'GET', undefined, secondDevice)).status).toBe(200)
+    const next = await (await request(route, 'POST', {})).json()
+    expect(next.code).toBe(code)
+    expect((await request('family', 'POST', { code }, '')).status).toBe(200)
+    const other = (await request('family', 'POST', { code: next.code }, '')).headers.get('set-cookie')!.split(';')[0]
+    expect((await request(route, 'DELETE')).status).toBe(200)
+    expect((await request('family/view', 'POST', { code }, '')).status).toBe(401)
+    expect((await request('family', 'POST', { code }, '')).status).toBe(401)
+    expect((await request('family', 'POST', { code: next.code }, '')).status).toBe(401)
+    expect((await request('family', 'GET', undefined, other)).status).toBe(401)
+    expect((await request('family', 'GET', undefined, secondDevice)).status).toBe(401)
+  })
+
+  describe('家长在同一设备查看多个孩子', () => {
+    async function siblings() {
+      const otherClass = await request('classes', 'POST', { name: '二年级三班' }, otherCookie)
+      const firstId = await scoringStudent('小满')
+      const secondId = await scoringStudent('小禾', (await otherClass.json()).id, otherCookie)
+      expect((await request('evaluations', 'POST', { studentIds: [firstId], custom: { points: 4, reason: '主动发言' } })).status).toBe(200)
+      const first = await (await request(`students/${firstId}/family`, 'POST', {})).json()
+      const second = await (await request(`students/${secondId}/family`, 'POST', {}, otherCookie)).json()
+      return { first: first.code as string, second: second.code as string, secondId }
+    }
+
+    async function updateDevice(session: string, input: { code: string } | { key: string }) {
+      const response = await request('family', 'code' in input ? 'POST' : 'PATCH', input, session)
+      expect(response.status).toBe(200)
+      const header = response.headers.get('set-cookie')!
+      expect(header).toMatch(/^pet-bloom-family=/)
+      expect(header).toContain('HttpOnly')
+      expect(header).toContain('Path=/api/family')
+      return header.split(';')[0]
+    }
+
+    async function readDevice(session: string) {
+      const response = await request('family', 'GET', undefined, session)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      return response.json()
+    }
+
+    it('跨班链接只记住已授权的孩子，切换和重开都把当前孩子排在首位且不重复', async () => {
+      const { first, second } = await siblings()
+      const one = await updateDevice('', { code: first })
+      const single = await readDevice(one)
+      expect(single).not.toHaveProperty('children')
+      expect(single).toMatchObject({ points: 4, records: [{ reason: { zh: '主动发言' } }] })
+      const both = await updateDevice(one, { code: second })
+      const current = await readDevice(both)
+      expect(current).toMatchObject({ points: 0, records: [] })
+      expect(current.children).toEqual([
+        { key: expect.any(String), name: '小禾', className: '二年级三班' },
+        { key: expect.any(String), name: '小满', className: 'API 测试班级' }
+      ])
+      const [younger, older] = current.children
+      expect(older.key).not.toBe(younger.key)
+      const selected = await updateDevice(both, { key: older.key })
+      expect(selected).not.toBe(both)
+      expect(await readDevice(selected)).toEqual({ ...single, children: [older, younger] })
+      const reopened = await updateDevice(selected, { code: second })
+      expect(await readDevice(reopened)).toEqual(current)
+      const repeated = await updateDevice(reopened, { code: second })
+      expect(await readDevice(repeated)).toEqual(current)
+    })
+
+    it('切换只能使用本机有效的选择项，拒绝跨站、跨设备和伪造的选择', async () => {
+      const { first, second } = await siblings()
+      const device = await updateDevice(await updateDevice('', { code: first }), { code: second })
+      const other = await updateDevice('', { code: second })
+      const current = await readDevice(device)
+      const { key } = current.children[1]
+      const forged = (key[0] === 'a' ? 'b' : 'a') + key.slice(1)
+      expect((await request('family', 'PATCH', { key }, device, 'https://unrelated.invalid')).status).toBe(403)
+      for (const [session, selection] of [[other, key], ['', key], [device, forged]]) {
+        const response = await request('family', 'PATCH', { key: selection }, session)
+        expect(response.status).toBe(401)
+        expect(response.headers.get('set-cookie')).toBeNull()
+      }
+      expect(await readDevice(device)).toEqual(current)
+      expect(await readDevice(other)).not.toHaveProperty('children')
+    })
+
+    it('当前孩子被停用后只给出仍可选的名单，明确选择后才显示另一位孩子的积分', async () => {
+      const { first, second, secondId } = await siblings()
+      const one = await updateDevice('', { code: first })
+      const single = await readDevice(one)
+      const device = await updateDevice(one, { code: second })
+      const [revoked, remaining] = (await readDevice(device)).children
+      expect((await request(`students/${secondId}/family`, 'DELETE', undefined, otherCookie)).status).toBe(200)
+      expect(await readDevice(device)).toEqual({ children: [remaining] })
+      expect((await request('family', 'PATCH', { key: revoked.key }, device)).status).toBe(401)
+      const selected = await updateDevice(device, { key: remaining.key })
+      expect(await readDevice(selected)).toEqual(single)
+    })
+
+    it('退出会撤销本设备的全部孩子会话，另一台设备仍能查看和切换', async () => {
+      const { first, second } = await siblings()
+      const one = await updateDevice('', { code: first })
+      const both = await updateDevice(one, { code: second })
+      const [current, previous] = (await readDevice(both)).children
+      const other = await updateDevice(await updateDevice('', { code: first }), { code: second })
+      const otherView = await readDevice(other)
+      const leave = await request('family', 'DELETE', undefined, both)
+      expect(leave.status).toBe(200)
+      expect(leave.headers.get('set-cookie')).toContain('Max-Age=0')
+      for (const session of [one, both]) expect((await request('family', 'GET', undefined, session)).status).toBe(401)
+      for (const { key } of [current, previous]) expect((await request('family', 'PATCH', { key }, both)).status).toBe(401)
+      expect(await readDevice(other)).toEqual(otherView)
+      const switched = await updateDevice(other, { key: otherView.children[1].key })
+      expect((await readDevice(switched)).points).toBe(4)
+    })
+  })
+
+  it('停用后复制不会恢复访问，只有有权限的老师可以重新启用并换新链接', async () => {
+    const studentId = await scoringStudent()
+    const route = `students/${studentId}/family`
+    const { code } = await (await request(route, 'POST', {})).json()
+    const state = async () => (await scoringSnapshot()).students.find(s => s.id === studentId)!.family_access_disabled
+    expect(await state()).toBe(false)
+    expect((await request(route, 'DELETE', undefined, otherCookie)).status).toBe(404)
+    expect((await request(route, 'DELETE')).status).toBe(200)
+    expect((await request(route, 'PATCH', {}, otherCookie)).status).toBe(404)
+    expect((await request(route, 'PATCH', {}, cookie, 'https://unrelated.invalid')).status).toBe(403)
+    const disabled = await request(route, 'POST', {})
+    expect(disabled.status).toBe(409)
+    expect(await disabled.json()).toEqual({ error: 'familyAccessDisabled' })
+    expect(await state()).toBe(true)
+    expect((await request(route, 'PATCH', {})).status).toBe(200)
+    expect(await state()).toBe(false)
+    const next = await (await request(route, 'POST', {})).json()
+    expect(next.code).not.toBe(code)
+    expect((await request('family', 'POST', { code }, '')).status).toBe(401)
+    expect((await request('family', 'POST', { code: next.code }, '')).status).toBe(200)
+  })
+
   it('超限备份返回 413 和可翻译的错误，客户端不会进入下载成功分支', async () => {
     const snapshot = await scoringSnapshot()
     const garden = new Garden(database())
@@ -126,6 +300,28 @@ describe('真实 Route Handler 请求契约', () => {
   })
   it('拒绝跨站写请求', async () => {
     expect((await request('classes', 'POST', { name: 'CSRF' }, cookie, 'https://foreign.example')).status).toBe(403)
+  })
+  it('Next 内部地址是 localhost 时，手机可通过同源局域网链接查看，来源不能跨域、换端口或绕过部署配置', async () => {
+    const studentId = await scoringStudent()
+    const { code } = await (await request(`students/${studentId}/family`, 'POST', {})).json()
+    const host = '192.168.1.30:3100', origin = 'http://' + host
+    const open = (headers: Record<string, string> = {}, path = 'family') => POST(
+      new NextRequest(`http://localhost:3100/api/${path}`, {
+        method: 'POST', headers: { host, origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ code })
+      }), { params: Promise.resolve({ path: path.split('/') }) })
+    expect((await open()).status).toBe(200)
+    expect((await open({}, 'family/view')).status).toBe(200)
+    expect((await open({ host: '127.0.0.1:3100', origin: 'http://127.0.0.1:3100' })).status).toBe(200)
+    expect((await open({ origin: 'http://localhost:3100' })).status).toBe(403)
+    expect((await open({ origin: 'http://192.168.1.30:3101' })).status).toBe(403)
+    expect((await open({ origin: 'https://' + host })).status).toBe(403)
+    expect((await open({ 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+    expect((await open({ 'x-forwarded-host': 'foreign.example', origin: 'http://foreign.example' })).status).toBe(403)
+    try {
+      vi.stubEnv('APP_ORIGIN', 'https://school.example')
+      expect((await open()).status).toBe(403)
+      expect((await open({ origin: 'https://school.example' })).status).toBe(200)
+    } finally { vi.unstubAllEnvs() }
   })
   it('数据接口不缓存，另一个账号不能查询、删除班级', async () => {
     const state = await request('state')

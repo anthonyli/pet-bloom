@@ -7,7 +7,7 @@ services:
     environment:
       DATABASE_PATH: /app/data/pet-garden.db
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3100}
+      APP_ORIGIN: ${APP_ORIGIN:-}
     volumes:
       - garden-data:/app/data
 volumes:

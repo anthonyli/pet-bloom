@@ -10,6 +10,7 @@ import { translator, categories, categoryName, localizedUserText, errorMessage }
 import type { Locale, Student, Classroom } from '@/lib/types'
 import { api, ApiError, type GardenClient } from './use-garden'
 import { GardenSettingsForm } from './garden-settings-form'
+import { FamilyAccess } from './family-access-dialog'
 import { TeacherProfileForm, teachingRoleName } from './teacher-profile'
 
 export function ClassDialog({ client, locale, classroom, onClose }: { client: GardenClient; locale: Locale; classroom?: Classroom; onClose: () => void }) {
@@ -21,7 +22,7 @@ export function ClassDialog({ client, locale, classroom, onClose }: { client: Ga
       <Button type="submit" variant="primary" busy={client.busy} className="w-full"><Save size={16} />{t('保存班级', 'Save class')}</Button>
     </form>
     {classroom?.graduated_at != null && <p className="mt-5 rounded-xl bg-[#f7f5fb] px-4 py-3 text-sm leading-relaxed text-muted" role="status">{t('此班级已毕业，数据仍保留，且不会出现在左上角切换列表。', 'This class has graduated. Its data is kept, and it stays out of the class switcher.')}</p>}
-    {hasClassOwnerAccess(classroom) && classroom && classroom.graduated_at == null && <div className="mt-7 border-t border-line pt-5">{confirmGraduate && <p className="mb-3 text-sm leading-relaxed">{t('设为毕业后，此班级不再出现在左上角切换列表。学生、评价、徽章和兑换记录都会保留，可从头像菜单的「毕业班级」打开。此操作不会删除数据。', 'After graduation, this class leaves the class switcher. Students, evaluations, badges and redemptions stay and can be opened from Graduated classes in the account menu. This does not delete data.')}</p>}<Button busy={client.busy} onClick={async () => { client.setNotice(null); if (!confirmGraduate) return setConfirmGraduate(true); if (await client.run(() => api(`classes/${classroom.id}/graduate`, 'POST', {}), t('班级已设为毕业，数据已保留。', 'Class marked as graduated. Data kept.'), nextActive())) onClose() }}><GraduationCap size={16} />{confirmGraduate ? t('确认设为毕业', 'Confirm graduation') : t('设为毕业班级', 'Mark as graduated')}</Button></div>}
+    {hasClassOwnerAccess(classroom) && classroom && classroom.graduated_at == null && <div className="mt-7 border-t border-line pt-5">{confirmGraduate && <p className="mb-3 text-sm leading-relaxed">{t('设为毕业后，此班级不再出现在左上角切换列表。学生、评价、徽章和兑换记录都会保留，可从头像菜单的「毕业班级」打开。此操作不会删除数据。', 'After graduation, this class leaves the class switcher. Students, evaluations, badges and redemptions stay and can be opened from Graduated classes in the account menu. This does not delete data.')}{process.env.NEXT_PUBLIC_DESKTOP !== 'true' && t('毕业后，家长将无法再查看这个班级的宠物。', ' All family links and connected devices will lose access.')}</p>}<Button busy={client.busy} onClick={async () => { client.setNotice(null); if (!confirmGraduate) return setConfirmGraduate(true); if (await client.run(() => api(`classes/${classroom.id}/graduate`, 'POST', {}), t('班级已设为毕业，数据已保留。', 'Class marked as graduated. Data kept.'), nextActive())) onClose() }}><GraduationCap size={16} />{confirmGraduate ? t('确认设为毕业', 'Confirm graduation') : t('设为毕业班级', 'Mark as graduated')}</Button></div>}
     {hasClassOwnerAccess(classroom) && classroom && <div className="mt-7 border-t border-line pt-5">{confirmDelete && <p className="mb-3 text-sm leading-relaxed text-danger">{t('将永久删除此班级的学生、评价、徽章和兑换记录。此操作无法撤销。', 'This permanently deletes the class, students, evaluations, badges and redemptions. This cannot be undone.')}</p>}<Button variant="danger" busy={client.busy} onClick={async () => { if (!confirmDelete) return setConfirmDelete(true); if (await client.run(() => api(`classes/${classroom.id}`, 'DELETE'), t('班级已删除。', 'Class deleted.'), '')) onClose() }}><Trash2 size={16} />{confirmDelete ? t('确认永久删除', 'Confirm permanent deletion') : t('删除这个班级', 'Delete this class')}</Button></div>}
   </Dialog>
 }
@@ -131,11 +132,12 @@ export function StudentDialog({ client, locale, student, importing, onClose }: {
       </Field>}
       <Button type="submit" variant="primary" busy={client.busy} disabled={importing && (parsed.length > 500 || !lines.trim() || invalid || (ambiguous && !acceptNames))} className="w-full">{importing ? <Upload size={16} /> : <Save size={16} />}{pendingImport ? t('重试本次导入', 'Retry this import') : importing ? t('导入学生', 'Import students') : t('保存学生', 'Save student')}</Button>
     </form>}
+    {student && <FamilyAccess client={client} studentId={student.id} locale={locale} manage />}
     {student && <section className="mt-6 space-y-3 border-t border-line pt-5" aria-label={t('转学或离班', 'Transfer or leave class')}>
       <p className="text-sm leading-relaxed text-muted">{t('转学或离班时可归档学生，保留积分、宠物、徽章和全部历史。归档后退出在班名单、人数统计和日常操作，可从“归档”恢复。', 'Archive students who transfer or leave. Points, pets, badges and history are kept. Archived students leave the active roster, count and daily activities. Restore them from Archive.')}</p>
       {confirmArchive && client.notice?.error && <p role="alert" className="text-sm text-danger">{client.notice.text}</p>}
       {confirmArchive && <div className="space-y-4">
-        <p role="status" className="text-sm font-medium">{t(`确认归档 ${student.name}？`, `Archive ${student.name}?`)}</p>
+        <p role="status" className="text-sm font-medium">{t(`确认归档 ${student.name}？`, `Archive ${student.name}?`)} {process.env.NEXT_PUBLIC_DESKTOP !== 'true' && t('归档会停用所有家长链接，恢复学生后请重新分享家长链接。', 'Archiving ends family access. Restoring the student requires a new family link.')}</p>
         <Field id="archive-reason" label={t('归档原因（选填）', 'Archive reason (optional)')}>
           <Select id="archive-reason" value={archiveReason} onValueChange={setArchiveReason} disabled={client.busy} options={[{ value: 'unspecified', label: t('请选择原因', 'Select a reason') }, ...studentArchiveReasonIds.map(value => ({ value, label: studentArchiveReasons[value][locale] }))]} />
         </Field>

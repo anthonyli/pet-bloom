@@ -6,6 +6,7 @@ import { Button, Dialog, Input, cn } from '@/components/ui'
 import { translator, errorMessage, studentPetImage, petById, growth, formatGrowth, categories, categoryName } from '@/lib/i18n'
 import type { GrowthStep } from '@/lib/garden-settings'
 import type { Locale, Student } from '@/lib/types'
+import { FamilyAccess } from './family-access-dialog'
 import { api, ApiError, type GardenClient } from './use-garden'
 
 export function GrowthBar({ exp, locale, steps }: { exp: number; locale: Locale; steps: GrowthStep[] }) {
@@ -67,7 +68,7 @@ export function EvaluationDialog({ client, locale, studentIds, onClose, onAdopt,
   const steps = client.state!.settings.value.growth
   const labels = studentLabels(client.state!.students)
   const students = client.state!.students.filter(student => studentIds.includes(student.id))
-  const student = students.length === 1 ? students[0] : null
+  const student = studentIds.length === 1 && students.length === 1 ? students[0] : null
   const pet = student ? petById(student.pet_id) : null
   const rules = client.state!.rules.filter(rule => rule.category === category && (sign === 'all' || (sign === 'positive' ? rule.points > 0 : rule.points < 0)) && rule.name[locale].toLowerCase().includes(search.toLowerCase()))
   const disabled = client.busy || recovery !== null || students.length !== studentIds.length
@@ -101,6 +102,7 @@ export function EvaluationDialog({ client, locale, studentIds, onClose, onAdopt,
         <div className="mb-3"><PetStateLabel student={student} locale={locale} /></div>
         <GrowthBar exp={student.pet_exp} locale={locale} steps={steps} />
       </div>
+      <FamilyAccess client={client} studentId={student.id} locale={locale} />
       {growth(student.pet_exp, steps).level === 8 && <Button onClick={() => onAdopt(student)}><PawPrint size={16} aria-hidden="true" />{t('领养新宠物', 'Adopt again')}</Button>}
     </div>}
     {recovery && <div role="alert" className="mb-5 space-y-3 rounded-xl border border-line bg-[#f5f2ff] p-4"><p className="text-sm leading-relaxed">{recovery === 'saved' ? t('评价已保存，但最新数据未能加载。请重新加载，不要重复提交。', 'Your evaluation was saved, but the latest data could not load. Reload without submitting again.') : t('连接中断，暂时无法确认是否保存。请重新加载并检查记录，避免重复评分。', 'The connection was interrupted, so the result is not confirmed. Reload and check the history before scoring again.')}</p><Button busy={client.busy} onClick={async () => { if (await client.run(async () => {}, t('已加载最新评价记录。', 'The latest evaluation records are loaded.'))) onClose() }}><RefreshCw size={16} aria-hidden="true" />{t('重新加载', 'Reload')}</Button></div>}

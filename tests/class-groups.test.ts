@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { NextRequest } from 'next/server'
+import schemaVersion from '../lib/server/schema-version.json'
 import { createDatabase } from '../lib/server/db'
 import { database } from '../lib/server/db'
 import { Garden } from '../lib/server/garden'
@@ -329,12 +330,12 @@ it('v10 本地库升级保留原有班级和学生，并补上空白小组表', 
     const beforeStudent = await initial.db.prepare('SELECT * FROM students').get()
     const beforeClass = await initial.db.prepare('SELECT * FROM classes').get()
     const beforeHistory = await initial.db.prepare('SELECT * FROM evaluations').all()
-    await initial.db.exec('DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; PRAGMA user_version = 10')
+    await initial.db.exec('DROP TABLE student_family_links; DROP TABLE student_family_disabled; DROP TABLE family_access; DROP TABLE student_imports; DROP TABLE class_group_members; DROP TABLE class_groups; ALTER TABLE classes DROP COLUMN graduated_at; PRAGMA user_version = 10')
     initial.db.close()
     initialOpen = false
     const upgraded = createDatabase(filename)
     try {
-      expect(upgraded.pragma('user_version', { simple: true })).toBe(13)
+      expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
       expect(upgraded.prepare('SELECT * FROM students').get()).toEqual(beforeStudent)
       expect(upgraded.prepare('SELECT * FROM classes').get()).toEqual(beforeClass)
       expect(upgraded.prepare('SELECT * FROM evaluations').all()).toEqual(beforeHistory)
@@ -343,7 +344,7 @@ it('v10 本地库升级保留原有班级和学生，并补上空白小组表', 
       upgraded.close()
       const reopened = createDatabase(filename)
       try {
-        expect(reopened.pragma('user_version', { simple: true })).toBe(13)
+        expect(reopened.pragma('user_version', { simple: true })).toBe(schemaVersion.current)
         expect(reopened.prepare('SELECT name, points FROM students').get()).toEqual({ name: '迁移学生', points: 4 })
       } finally { reopened.close() }
     } finally { if (upgraded.open) upgraded.close() }

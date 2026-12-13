@@ -1,0 +1,9 @@
+{
+  "version": 15,
+  "name": "student-family-links",
+  "kind": "expand",
+  "statements": [
+    "CREATE TABLE student_family_links (token_hash TEXT NOT NULL PRIMARY KEY REFERENCES family_access(token_hash) ON DELETE CASCADE, seed TEXT NOT NULL)",
+    "CREATE TABLE student_family_disabled (student_id TEXT NOT NULL PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE)"
+  ]
+}

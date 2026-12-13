@@ -9,6 +9,8 @@ import { defaultGardenSettings } from '../garden-settings'
 import { petBackgrounds, versionFiveBackgroundIds, holidayBackgroundIds, versionSevenBackgroundIds } from '../pet-backgrounds'
 import schemaVersion from './schema-version.json'
 import studentImports from '../../migrations/turso/013-student-imports.json'
+import familyAccess from '../../migrations/turso/014-family-access.json'
+import studentFamilyLinks from '../../migrations/turso/015-student-family-links.json'
 
 function migrateVersionTwo(db: Database.Database) {
   const version = db.pragma('user_version', { simple: true }) as number
@@ -297,9 +299,29 @@ const classGroupStatements = [
   'CREATE INDEX class_group_members_group ON class_group_members(group_id)'
 ]
 
+// A short-lived local dev build recorded v15 before its two-table schema
+// was finalized. Only replace that exact empty draft, never a populated table.
+const checkedFamilySchemas = new WeakSet<Database.Database>()
+function repairEmptyFamilyDraft(db: Database.Database) {
+  if (checkedFamilySchemas.has(db)) return
+  const draft = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'student_family_links'
+      AND sql = 'CREATE TABLE student_family_links (student_id TEXT NOT NULL PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE, seed TEXT)'
+      AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'student_family_disabled')
+  `)
+  if (draft.get()) db.transaction(() => {
+    // Recheck after taking the write lock in case another connection upgraded first.
+    if (!draft.get() || db.prepare('SELECT 1 FROM student_family_links LIMIT 1').get()) return
+    db.exec('DROP TABLE student_family_links')
+    for (const sql of studentFamilyLinks.statements) db.exec(sql)
+  }).immediate()
+  checkedFamilySchemas.add(db)
+}
+
 function migrateDatabase(db: Database.Database) {
   const version = db.pragma('user_version', { simple: true }) as number
   if (version > schemaVersion.current) throw new Error('数据库版本高于当前应用版本')
+  if (version === studentFamilyLinks.version) repairEmptyFamilyDraft(db)
   if (version === schemaVersion.current) return
   db.transaction(() => {
     const current = db.pragma('user_version', { simple: true }) as number
@@ -311,7 +333,9 @@ function migrateDatabase(db: Database.Database) {
     if (!groups) for (const sql of classGroupStatements) db.exec(sql)
     const imports = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'student_imports'").get()
     if (!imports) for (const sql of studentImports.statements) db.exec(sql)
-    db.pragma('user_version = 13')
+    if (current < familyAccess.version) for (const sql of familyAccess.statements) db.exec(sql)
+    if (current < studentFamilyLinks.version) for (const sql of studentFamilyLinks.statements) db.exec(sql)
+    db.pragma('user_version = 15')
   }).immediate()
 }
 
