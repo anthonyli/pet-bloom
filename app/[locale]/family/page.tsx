@@ -13,7 +13,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title, referrer: 'no-referrer',
     description: locale === 'en' ? 'See your pet and recent points.' : '看看宠物和最近的积分变化。',
     manifest: `/${locale}/family/manifest`,
-    icons: { apple: '/family/icon-192.png', icon: '/family/icon-192.png' },
     appleWebApp: { capable: true, title: locale === 'en' ? 'PetBloom' : '萌芽' }
   }
 }
